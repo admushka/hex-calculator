@@ -61,6 +61,7 @@ pub enum CalcError {
     InvalidDigit(Base),
     Overflow,
     ShiftRange,
+    NibbleRange,
     ReadOnly,
 }
 
@@ -72,7 +73,8 @@ impl fmt::Display for CalcError {
             Self::InvalidDigit(Base::Hex) => "Use hexadecimal digits 0-9 and A-F (no 0x prefix).",
             Self::Overflow => "Error: Overflow. The value must fit in 64 unsigned bits.",
             Self::ShiftRange => "Shift value must be between 1 and 63.",
-            Self::ReadOnly => "C is a read-only result. Select A or B to edit bits.",
+            Self::NibbleRange => "Use one hexadecimal digit (0-F) per nibble.",
+            Self::ReadOnly => "C is a read-only result. Select A or B to edit bits or nibbles.",
         })
     }
 }
@@ -116,6 +118,20 @@ impl Calculator {
 
     pub fn input(&mut self, register: Register, base: Base, input: &str) -> Result<(), CalcError> {
         self.set(register, base.parse(input)?)
+    }
+
+    pub fn input_nibble(&mut self, nibble: u32, input: &str) -> Result<(), CalcError> {
+        if nibble >= 16 {
+            return Err(CalcError::Overflow);
+        }
+        let input = input.trim();
+        if input.len() > 1 {
+            return Err(CalcError::NibbleRange);
+        }
+        let digit = Base::Hex.parse(input)?;
+        let shift = nibble * 4;
+        let value = (self.value(self.active) & !(0xFu64 << shift)) | (digit << shift);
+        self.set(self.active, value)
     }
 
     pub fn toggle_bit(&mut self, bit: u32) -> Result<(), CalcError> {
@@ -245,5 +261,51 @@ mod tests {
         calc.active = Register::A;
         assert_eq!(calc.toggle_bit(64), Err(CalcError::Overflow));
         assert_eq!(calc.a, 0);
+    }
+
+    #[test]
+    fn edits_only_the_selected_nibble_and_operand() {
+        let mut calc = Calculator {
+            a: 0x1234_5678_9ABC_DEF0,
+            b: 0xFEDC_BA98_7654_3210,
+            ..Calculator::default()
+        };
+        calc.input_nibble(15, "f").unwrap();
+        calc.input_nibble(0, "a").unwrap();
+        assert_eq!(calc.a, 0xF234_5678_9ABC_DEFA);
+        assert_eq!(calc.b, 0xFEDC_BA98_7654_3210);
+
+        calc.active = Register::B;
+        calc.input_nibble(8, "0").unwrap();
+        assert_eq!(calc.a, 0xF234_5678_9ABC_DEFA);
+        assert_eq!(calc.b, 0xFEDC_BA90_7654_3210);
+        calc.input_nibble(0, "F").unwrap();
+        assert_eq!(calc.b, 0xFEDC_BA90_7654_321F);
+        calc.input_nibble(0, "").unwrap();
+        assert_eq!(calc.b, 0xFEDC_BA90_7654_3210);
+    }
+
+    #[test]
+    fn rejects_invalid_nibble_edits_without_changing_values() {
+        let mut calc = Calculator {
+            a: 0x12,
+            b: 0x34,
+            operation: Operation::Or,
+            ..Calculator::default()
+        };
+        let before = calc;
+        for (index, input, error) in [
+            (0, "G", CalcError::InvalidDigit(Base::Hex)),
+            (0, "10", CalcError::NibbleRange),
+            (16, "F", CalcError::Overflow),
+            (u32::MAX, "F", CalcError::Overflow),
+        ] {
+            assert_eq!(calc.input_nibble(index, input), Err(error));
+            assert_eq!(calc, before);
+        }
+        calc.active = Register::C;
+        let before = calc;
+        assert_eq!(calc.input_nibble(0, "F"), Err(CalcError::ReadOnly));
+        assert_eq!(calc, before);
     }
 }

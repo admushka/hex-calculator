@@ -184,8 +184,59 @@ try {
         Select-Row $window $row[0]
         for ($i = 0; $i -lt 16; $i++) {
             Assert-Equal (Read-Field $window (1034 - $i)) $row[1].Substring($i, 1) 'Selected row nibble strip'
+            Assert-Equal (([HexUiTest]::GetWindowLongW((Field $window (1034 - $i)), -16) -band 0x800) -eq 0) $true 'A/B nibbles are editable'
         }
     }
+    Click-Button $window 1061
+    Select-Row $window 1002
+    Select-Row $window 1034
+    $null = [HexUiTest]::Message((Field $window 1034), 0x102, [int][char]'f', 0)
+    Assert-Equal (Read-Field $window 1034) 'F' 'Lowercase nibble typing is uppercase'
+    Assert-Equal (Read-Field $window 1002) 'F23456789ABCDEF0' 'High nibble editing updates A'
+    $null = [HexUiTest]::Message((Field $window 1019), 0x102, [int][char]'a', 0)
+    Assert-Equal (Read-Field $window 1002) 'F23456789ABCDEFA' 'Low nibble editing preserves other digits'
+    $editedA = [Convert]::ToUInt64('F23456789ABCDEFA', 16)
+    Assert-Equal (Read-Field $window 1001) ([HexUiTest]::Format($editedA, 10)) 'Nibble editing updates decimal'
+    Assert-Equal (Read-Field $window 1000) ([HexUiTest]::Format($editedA, 2)) 'Nibble editing updates binary'
+    Assert-Equal (Read-Field $window 1005) 'FEDCBA9876543210' 'A nibble edits preserve B'
+    Assert-Equal (Read-Field $window 4002) 'A bit 1: 1' 'Nibble edit updates bit controls'
+    $null = [HexUiTest]::Message((Field $window 1019), 0x102, [int][char]'0', 0)
+    Assert-Equal (Read-Field $window 1002) 'F23456789ABCDEF0' 'Typing replaces the existing nibble'
+
+    Select-Row $window 1005
+    Select-Row $window 1027
+    $null = [HexUiTest]::Message((Field $window 1027), 0x102, [int][char]'0', 0)
+    Assert-Equal (Read-Field $window 1005) 'FEDCBA9076543210' 'Middle nibble editing updates selected B'
+    Assert-Equal (Read-Field $window 1002) 'F23456789ABCDEF0' 'B nibble edits preserve A'
+    $editedB = [Convert]::ToUInt64('FEDCBA9076543210', 16)
+    $editedA = [Convert]::ToUInt64('F23456789ABCDEF0', 16)
+    $expectedC = [HexUiTest]::Result($editedA, $editedB, 1061)
+    Assert-Equal (Read-Field $window 1008) ([HexUiTest]::Format($expectedC, 16)) 'Nibble editing updates C'
+    foreach ($bad in @(@('G', 'hexadecimal'), @('10', 'one hexadecimal digit'))) {
+        Set-Field $window 1019 $bad[0]
+        Assert-Equal ((Read-Field $window 1090) -match $bad[1]) $true 'Invalid nibble error is visible'
+        Assert-Equal (Read-Field $window 1005) 'FEDCBA9076543210' 'Invalid nibble preserves B'
+    }
+    Set-Field $window 1019 'F'
+    Assert-Equal (Read-Field $window 1090) '' 'Valid nibble clears validation error'
+    Assert-Equal (Read-Field $window 1005) 'FEDCBA907654321F' 'Nibble edit recovers after invalid input'
+    Set-Field $window 1019 ''
+    Assert-Equal (Read-Field $window 1005) 'FEDCBA9076543210' 'Clearing a nibble sets it to zero'
+    Assert-Equal (Read-Field $window 1019) '' 'An empty edited nibble is not overwritten while editing'
+
+    Select-Row $window 1008
+    $resultNibble = Read-Field $window 1019
+    $resultHex = Read-Field $window 1008
+    foreach ($id in 1019..1034) {
+        Assert-Equal (([HexUiTest]::GetWindowLongW((Field $window $id), -16) -band 0x800) -ne 0) $true 'C nibbles are read-only'
+    }
+    $null = [HexUiTest]::Message((Field $window 1019), 0x102, [int][char]'F', 0)
+    Assert-Equal (Read-Field $window 1019) $resultNibble 'C nibble ignores typed edits'
+    Assert-Equal (Read-Field $window 1008) $resultHex 'C result cannot be changed through nibbles'
+    Select-Row $window 1002
+    $null = [HexUiTest]::Message((Field $window 1019), 0x102, [int][char]'2', 0)
+    Assert-Equal (Read-Field $window 1002) 'F23456789ABCDEF2' 'Selecting A restores nibble editing'
+
     Set-Field $window 1002 '0'
     Select-Row $window 1002
     Click-Button $window 4001
@@ -267,8 +318,8 @@ try {
     }
     Set-Field $window 1080 '1'
 
-    foreach ($id in 1006, 1007, 1008, 1019, 1034) {
-        Assert-Equal (([HexUiTest]::GetWindowLongW((Field $window $id), -16) -band 0x800) -ne 0) $true 'Result/nibble read-only style'
+    foreach ($id in 1006, 1007, 1008) {
+        Assert-Equal (([HexUiTest]::GetWindowLongW((Field $window $id), -16) -band 0x800) -ne 0) $true 'Result fields remain read-only'
     }
     Assert-Equal ([HexUiTest]::GetDlgItem($window, 1076)) ([IntPtr]::Zero) 'Tooltip toggle removed'
     Assert-Equal ([HexUiTest]::GetDlgItem($window, 1074)) ([IntPtr]::Zero) 'Info button removed'

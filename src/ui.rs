@@ -152,10 +152,10 @@ impl App {
             let child = app.edit(
                 (1034 - column) as u16,
                 (column * 48, 27, 48, 23),
-                true,
+                false,
                 true,
             )?;
-            app.add_tooltip(child, "Hexadecimal nibble of the selected row, most significant first. Read-only; use the LEDs or input fields to edit.")?;
+            app.add_tooltip(child, "Hexadecimal nibble of the selected row, most significant first. Type 0-F to edit A or B directly. C is read-only.")?;
         }
         for (index, (id, register, base)) in FIELDS.iter().enumerate() {
             let (x, width) = match base {
@@ -168,7 +168,7 @@ impl App {
             let help = if *register == Register::C {
                 "C is the result of the selected operation. Select this row to display C in the LEDs and nibble strip. Ctrl+C copies the result."
             } else {
-                "Enter an unsigned 64-bit number in this base. Other bases and C update immediately. Select A or B to edit its LEDs. Ctrl+A selects all; Ctrl+V pastes."
+                "Enter an unsigned 64-bit number in this base. Other bases and C update immediately. Select A or B to edit its LEDs or hexadecimal nibbles. Ctrl+A selects all; Ctrl+V pastes."
             };
             app.add_tooltip(child, help)?;
         }
@@ -275,12 +275,14 @@ impl App {
         centered: bool,
     ) -> Result<HWND, String> {
         let alignment = if centered { ES_CENTER } else { ES_RIGHT };
+        let nibble = (1019..=1034).contains(&id);
         let style = WS_TABSTOP
             | alignment as u32
             | ES_AUTOHSCROLL as u32
+            | if nibble { ES_UPPERCASE as u32 } else { 0 }
             | if readonly { ES_READONLY as u32 } else { 0 };
         let child = self.control("EDIT", "0", style, WS_EX_CLIENTEDGE, rect, id)?;
-        SendMessageW(child, EM_SETLIMITTEXT, 80, 0);
+        SendMessageW(child, EM_SETLIMITTEXT, if nibble { 1 } else { 80 }, 0);
         if SetWindowSubclass(child, Some(edit_proc), 1, 0) == 0 {
             return Err(last_error("Cannot initialize edit keyboard support"));
         }
@@ -322,8 +324,18 @@ impl App {
         }
         let displayed = calc.value(calc.active);
         for nibble in 0..16 {
-            let text = format!("{:X}", (displayed >> (nibble * 4)) & 15);
-            SetWindowTextW(self.field(1019 + nibble as u16), wide(&text).as_ptr());
+            let id = 1019 + nibble as u16;
+            let child = self.field(id);
+            SendMessageW(
+                child,
+                EM_SETREADONLY,
+                (calc.active == Register::C) as usize,
+                0,
+            );
+            if skip != Some(id) {
+                let text = format!("{:X}", (displayed >> (nibble * 4)) & 15);
+                SetWindowTextW(child, wide(&text).as_ptr());
+            }
         }
         for bit in 0..64 {
             let on = displayed & (1u64 << bit) != 0;
@@ -365,17 +377,16 @@ impl App {
             } else if notification as u32 == EN_CHANGE && *register != Register::C {
                 let mut calc = self.calculator.get();
                 calc.active = *register;
-                match calc.input(*register, *base, &window_text(self.field(id))) {
-                    Ok(()) => {
-                        self.calculator.set(calc);
-                        self.error.set(None);
-                        self.refresh(Some(id));
-                    }
-                    Err(error) => {
-                        self.error.set(Some((*register, error)));
-                        self.update_status();
-                    }
-                }
+                let result = calc.input(*register, *base, &window_text(self.field(id)));
+                self.commit(calc, *register, result, Some(id));
+            }
+            return;
+        }
+        if (1019..=1034).contains(&id) {
+            let mut calc = self.calculator.get();
+            if notification as u32 == EN_CHANGE && calc.active != Register::C {
+                let result = calc.input_nibble(u32::from(id - 1019), &window_text(self.field(id)));
+                self.commit(calc, calc.active, result, Some(id));
             }
             return;
         }
@@ -409,7 +420,7 @@ impl App {
             let mut calc = self.calculator.get();
             let bit = u32::from(id - 4001);
             let result = calc.toggle_bit(bit);
-            self.commit(calc, calc.active, result);
+            self.commit(calc, calc.active, result, None);
             return;
         }
         match id {
@@ -427,7 +438,7 @@ impl App {
                     self.shift_count()
                         .and_then(|count| calc.shift(register, count, matches!(id, 1035 | 1071)))
                 };
-                self.commit(calc, register, result);
+                self.commit(calc, register, result, None);
                 if result == Err(CalcError::ShiftRange) {
                     MessageBoxW(
                         self.window,
@@ -451,15 +462,27 @@ impl App {
             .ok_or(CalcError::ShiftRange)
     }
 
-    unsafe fn commit(&self, calc: Calculator, register: Register, result: Result<(), CalcError>) {
+    unsafe fn commit(
+        &self,
+        calc: Calculator,
+        register: Register,
+        result: Result<(), CalcError>,
+        skip: Option<u16>,
+    ) {
         match result {
             Ok(()) => {
                 self.calculator.set(calc);
                 self.error.set(None);
             }
-            Err(error) => self.error.set(Some((register, error))),
+            Err(error) => {
+                self.error.set(Some((register, error)));
+                if skip.is_some() {
+                    self.update_status();
+                    return;
+                }
+            }
         }
-        self.refresh(None);
+        self.refresh(skip);
     }
 
     unsafe fn paint(&self) {
@@ -665,6 +688,11 @@ unsafe extern "system" fn edit_proc(
     }
     if message == WM_CHAR && wparam == 1 {
         return 0;
+    }
+    if (1019..=1034).contains(&GetDlgCtrlID(window))
+        && (message == WM_PASTE || (message == WM_CHAR && wparam >= 0x20 && wparam != 0x7F))
+    {
+        SendMessageW(window, EM_SETSEL, 0, -1);
     }
     DefSubclassProc(window, message, wparam, lparam)
 }
