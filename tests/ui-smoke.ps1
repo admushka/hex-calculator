@@ -190,7 +190,7 @@ try {
     Select-Row $window 1002
     Click-Button $window 4001
     Assert-Equal (Read-Field $window 1002) '1' 'A low LED on'
-    Click-Button $window 3001
+    Click-Button $window 4001
     Assert-Equal (Read-Field $window 1002) '0' 'A low LED off'
     Click-Button $window 4064
     Assert-Equal (Read-Field $window 1002) '8000000000000000' 'A high LED on'
@@ -199,6 +199,16 @@ try {
     Click-Button $window 4002
     Assert-Equal (Read-Field $window 1005) '2' 'B LED editing'
     Assert-Equal (Read-Field $window 1002) '8000000000000000' 'B editing preserves A'
+    $bit = Field $window 4002
+    $labelPoint = (20 -shl 16) -bor 6
+    $null = [HexUiTest]::Message($bit, 0x201, 1, $labelPoint)
+    $null = [HexUiTest]::Message($bit, 0x202, 0, $labelPoint)
+    Assert-Equal (Read-Field $window 1005) '0' 'Bit label click clears the selected B bit'
+    Assert-Equal (Field $window 4002) $bit 'Bit control remains stable after toggling'
+    $null = [HexUiTest]::Message($bit, 0x201, 1, $labelPoint)
+    $null = [HexUiTest]::Message($bit, 0x202, 0, $labelPoint)
+    Assert-Equal (Read-Field $window 1005) '2' 'Bit label click sets the selected B bit'
+    Assert-Equal (Read-Field $window 1002) '8000000000000000' 'Repeated B label clicks preserve A'
     Click-Button $window 1059
     Assert-Equal (Read-Field $window 1008) '0' 'Native AND button'
     Click-Button $window 1060

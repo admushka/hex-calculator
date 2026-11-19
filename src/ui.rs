@@ -84,12 +84,12 @@ impl App {
             tooltip_text: Vec::new(),
             gold_brush: CreateSolidBrush(GOLD),
             background_brush: CreateSolidBrush(BACKGROUND),
-            edit_font: font("MS Sans Serif", -11, 400, 0),
-            label_font: font("MS Sans Serif", -19, 700, 0),
-            heading_font: font("Tahoma", -12, 700, 0),
-            equation_font: font("MS Sans Serif", -16, 700, 0),
-            button_font: font("MS Sans Serif", -13, 400, 0),
-            bit_font: font("Arial", 12, 400, 900),
+            edit_font: font("MS Sans Serif", -11, 400),
+            label_font: font("MS Sans Serif", -19, 700),
+            heading_font: font("Tahoma", -12, 700),
+            equation_font: font("MS Sans Serif", -16, 700),
+            button_font: font("MS Sans Serif", -13, 400),
+            bit_font: font("Tahoma", -10, 400),
         });
         if [
             app.gold_brush,
@@ -134,21 +134,19 @@ impl App {
 
         for column in 0..64 {
             let bit = 63 - column;
-            for start in [3001, 4001] {
-                let id = (start + bit) as u16;
-                let child = app.control(
-                    "BUTTON",
-                    &format!("Bit {bit}"),
-                    BS_OWNERDRAW as u32,
-                    0,
-                    (column * 12, 0, 12, 13),
-                    id,
-                )?;
-                app.add_tooltip(
-                    child,
-                    &format!("Bit {bit}: click to toggle in the selected input (A or B)."),
-                )?;
-            }
+            let child = app.control(
+                "BUTTON",
+                &format!("Bit {bit}"),
+                BS_OWNERDRAW as u32,
+                0,
+                (column * 12, 0, 12, 27),
+                (4001 + bit) as u16,
+            )?;
+            SendMessageW(child, WM_SETFONT, app.bit_font as usize, 0);
+            app.add_tooltip(
+                child,
+                &format!("Bit {bit}: click to toggle in the selected input (A or B)."),
+            )?;
         }
         for column in 0..16 {
             let child = app.edit(
@@ -329,16 +327,13 @@ impl App {
         }
         for bit in 0..64 {
             let on = displayed & (1u64 << bit) != 0;
-            for (start, visible) in [(3001, on), (4001, !on)] {
-                let child = self.field(start + bit);
-                ShowWindow(child, if visible { SW_SHOWNA } else { SW_HIDE });
-                EnableWindow(child, (calc.active != Register::C) as i32);
-                SetWindowTextW(
-                    child,
-                    wide(&format!("{:?} bit {bit}: {}", calc.active, u8::from(on))).as_ptr(),
-                );
-                InvalidateRect(child, null(), 0);
-            }
+            let child = self.field(4001 + bit);
+            EnableWindow(child, (calc.active != Register::C) as i32);
+            SetWindowTextW(
+                child,
+                wide(&format!("{:?} bit {bit}: {}", calc.active, u8::from(on))).as_ptr(),
+            );
+            InvalidateRect(child, null(), 0);
         }
         for (id, _, _) in OPERATIONS {
             InvalidateRect(self.field(id), null(), 0);
@@ -410,9 +405,9 @@ impl App {
             self.refresh(None);
             return;
         }
-        if (3001..=3064).contains(&id) || (4001..=4064).contains(&id) {
+        if (4001..=4064).contains(&id) {
             let mut calc = self.calculator.get();
-            let bit = u32::from((id - 1) % 1000);
+            let bit = u32::from(id - 4001);
             let result = calc.toggle_bit(bit);
             self.commit(calc, calc.active, result);
             return;
@@ -479,16 +474,7 @@ impl App {
         FillRect(dc, &bounds, self.background_brush);
         SetBkMode(dc, TRANSPARENT as i32);
         SelectObject(dc, self.heading_font);
-        SetTextColor(dc, rgb(180, 207, 210));
-        for y in (54..HEIGHT).step_by(18) {
-            text(dc, 0, y, &"1010011010110010".repeat(8));
-        }
-        SelectObject(dc, self.bit_font);
         SetTextColor(dc, BLUE);
-        for column in 0..64 {
-            text(dc, column * 12 + 1, 26, &(63 - column).to_string());
-        }
-        SelectObject(dc, self.heading_font);
         for (x, label) in [(48, "dec"), (204, "bin"), (618, "hex")] {
             text(dc, x + 4, 53, &format!("input {label}"));
             text(dc, x + 4, 118, &format!("result {label}"));
@@ -522,20 +508,55 @@ impl App {
         let id = item.CtlID as u16;
         let dc = item.hDC;
         let mut rect = item.rcItem;
-        if (3001..=3064).contains(&id) || (4001..=4064).contains(&id) {
-            let on = id < 4000;
+        if (4001..=4064).contains(&id) {
+            let bit = id - 4001;
+            let calc = self.calculator.get();
+            let on = calc.value(calc.active) & (1u64 << bit) != 0;
             FillRect(dc, &rect, self.background_brush);
-            let brush = CreateSolidBrush(if on {
-                rgb(255, 255, 155)
+            let old_brush = SelectObject(dc, GetStockObject(DC_BRUSH));
+            let old_pen = SelectObject(dc, GetStockObject(DC_PEN));
+            SetDCBrushColor(
+                dc,
+                if on {
+                    rgb(255, 213, 82)
+                } else {
+                    rgb(183, 192, 199)
+                },
+            );
+            SetDCPenColor(
+                dc,
+                if on {
+                    rgb(151, 110, 20)
+                } else {
+                    rgb(108, 120, 130)
+                },
+            );
+            Ellipse(dc, 1, 1, 11, 11);
+            let highlight = if on {
+                rgb(255, 248, 204)
             } else {
-                rgb(255, 35, 40)
-            });
-            let old_brush = SelectObject(dc, brush);
-            let old_pen = SelectObject(dc, GetStockObject(NULL_PEN));
-            Ellipse(dc, 0, 1, 12, 12);
+                rgb(225, 230, 234)
+            };
+            SetDCBrushColor(dc, highlight);
+            SetDCPenColor(dc, highlight);
+            Ellipse(dc, 3, 3, 6, 5);
             SelectObject(dc, old_pen);
             SelectObject(dc, old_brush);
-            DeleteObject(brush);
+            SelectObject(dc, self.bit_font);
+            SetTextColor(dc, rgb(40, 48, 55));
+            SetBkMode(dc, TRANSPARENT as i32);
+            rect.top = 13;
+            let label = wide(&bit.to_string());
+            DrawTextW(
+                dc,
+                label.as_ptr(),
+                -1,
+                &mut rect,
+                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+            );
+            if item.itemState & ODS_FOCUS != 0 {
+                DrawFocusRect(dc, &item.rcItem);
+            }
             return;
         }
         let selected = OPERATIONS
@@ -599,12 +620,12 @@ impl Drop for App {
     }
 }
 
-unsafe fn font(face: &str, height: i32, weight: i32, angle: i32) -> HFONT {
+unsafe fn font(face: &str, height: i32, weight: i32) -> HFONT {
     CreateFontW(
         height,
         0,
-        angle,
-        angle,
+        0,
+        0,
         weight,
         0,
         0,
