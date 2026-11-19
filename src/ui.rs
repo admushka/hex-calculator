@@ -25,7 +25,7 @@ const GOLD: COLORREF = rgb(255, 229, 125);
 const BACKGROUND: COLORREF = rgb(213, 217, 215);
 const BLUE: COLORREF = rgb(0, 0, 240);
 const RED: COLORREF = rgb(220, 0, 0);
-const CLASS: &str = "RustHexCalculator";
+const CLASS: &str = "HexCalculator";
 const FONT_FACE: &str = "Microsoft Sans Serif";
 const COMPACT_FONT_FACE: &str = "Tahoma";
 const WINDOW_STYLE: u32 = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
@@ -978,7 +978,7 @@ unsafe fn create_window() -> Result<HWND, String> {
     let window = CreateWindowExW(
         WINDOW_EXTENDED_STYLE,
         class_name.as_ptr(),
-        wide("Hex Calculator - Rust").as_ptr(),
+        wide("Hex Calculator").as_ptr(),
         WINDOW_STYLE,
         CW_USEDEFAULT,
         CW_USEDEFAULT,

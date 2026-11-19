@@ -139,7 +139,7 @@ function Start-Calculator([string]$path) {
 try {
     $calculator = Start-Calculator $Executable
     $window = $calculator.MainWindowHandle
-    Assert-Equal $calculator.MainWindowTitle 'Hex Calculator - Rust' 'Application startup'
+    Assert-Equal $calculator.MainWindowTitle 'Hex Calculator' 'Application startup'
     $rect = New-Object HexUiTest+Rect
     $null = [HexUiTest]::GetClientRect($window, [ref]$rect)
     $dpi = [HexUiTest]::GetDpiForWindow($window)
