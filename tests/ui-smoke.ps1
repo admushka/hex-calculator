@@ -22,6 +22,10 @@ public static class HexUiTest {
     [DllImport("user32.dll")] public static extern int GetWindowLongW(IntPtr h, int index);
     [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out Rect rect);
     [DllImport("user32.dll")] public static extern bool PostMessageW(IntPtr h, uint msg, IntPtr w, IntPtr l);
+    [DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+    [DllImport("user32.dll")] public static extern IntPtr GetWindowDpiAwarenessContext(IntPtr h);
+    [DllImport("user32.dll")] public static extern bool AreDpiAwarenessContextsEqual(IntPtr a,IntPtr b);
+    [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr h);
     [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr h);
     [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr h,IntPtr dc);
     [DllImport("gdi32.dll",CharSet=CharSet.Unicode,EntryPoint="GetObjectW")] static extern int GetObject(IntPtr h,int size,out FontInfo font);
@@ -93,6 +97,8 @@ public static class HexUiTest {
 
 $script:checks = 0
 $started = @()
+$previousDpiContext = [HexUiTest]::SetThreadDpiAwarenessContext([IntPtr](-4))
+if ($previousDpiContext -eq [IntPtr]::Zero) { throw 'Cannot enable DPI-aware UI testing.' }
 function Assert-Equal($actual, $expected, [string]$description) {
     if ($actual -cne $expected) {
         throw "${description}: expected '$expected', got '$actual'."
@@ -136,8 +142,10 @@ try {
     Assert-Equal $calculator.MainWindowTitle 'Hex Calculator - Rust' 'Application startup'
     $rect = New-Object HexUiTest+Rect
     $null = [HexUiTest]::GetClientRect($window, [ref]$rect)
-    Assert-Equal ($rect.Right - $rect.Left) 768 'Client width'
-    Assert-Equal ($rect.Bottom - $rect.Top) 197 'Client height'
+    $dpi = [HexUiTest]::GetDpiForWindow($window)
+    Assert-Equal ([HexUiTest]::AreDpiAwarenessContextsEqual([HexUiTest]::GetWindowDpiAwarenessContext($window), [IntPtr](-4))) $true 'Per-monitor V2 DPI awareness'
+    Assert-Equal ($rect.Right - $rect.Left) ([int][Math]::Floor(768 * $dpi / 96.0 + 0.5)) 'DPI-scaled client width'
+    Assert-Equal ($rect.Bottom - $rect.Top) ([int][Math]::Floor(197 * $dpi / 96.0 + 0.5)) 'DPI-scaled client height'
     foreach ($sample in @(
         @(1001, '18446744073709551615'), @(1003, '18446744073709551615'), @(1006, '18446744073709551615'),
         @(1000, ('1' * 64)), @(1004, ('1' * 64)), @(1007, ('1' * 64)),
@@ -149,6 +157,7 @@ try {
         Assert-Equal ($size.Width -le ($textRect.Right - $textRect.Left)) $true 'Full unsigned value fits field width'
         Assert-Equal ($size.Height -le ($textRect.Bottom - $textRect.Top)) $true 'Font fits field height'
         Assert-Equal ([HexUiTest]::GetWindowLongW($field, -16) -band 3) 2 'Numeric field right alignment'
+        Assert-Equal ([HexUiTest]::Font($field)).Face 'Microsoft Sans Serif' 'Scalable sans-serif input font'
     }
 
     $values = @('0', '1', '240', '170', '9223372036854775809', '18446744073709551615') |
@@ -251,7 +260,7 @@ try {
     Assert-Equal (Read-Field $window 1005) '2' 'B LED editing'
     Assert-Equal (Read-Field $window 1002) '8000000000000000' 'B editing preserves A'
     $bit = Field $window 4002
-    $labelPoint = (20 -shl 16) -bor 6
+    $labelPoint = ([int][Math]::Floor(20 * $dpi / 96.0 + 0.5) -shl 16) -bor [int][Math]::Floor(6 * $dpi / 96.0 + 0.5)
     $null = [HexUiTest]::Message($bit, 0x201, 1, $labelPoint)
     $null = [HexUiTest]::Message($bit, 0x202, 0, $labelPoint)
     Assert-Equal (Read-Field $window 1005) '0' 'Bit label click clears the selected B bit'
@@ -339,4 +348,5 @@ finally {
             if (-not $process.WaitForExit(3000)) { Stop-Process -Id $process.Id }
         }
     }
+    $null = [HexUiTest]::SetThreadDpiAwarenessContext($previousDpiContext)
 }
