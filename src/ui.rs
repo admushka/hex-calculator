@@ -196,10 +196,51 @@ struct Control {
     rect: (i32, i32, i32, i32),
 }
 
+struct Icons {
+    large: HICON,
+    small: HICON,
+}
+
+impl Icons {
+    unsafe fn create(dpi: Dpi) -> Result<Self, String> {
+        let instance = GetModuleHandleW(null());
+        let load = |metric| {
+            let size = GetSystemMetricsForDpi(metric, dpi.0);
+            LoadImageW(instance, 1 as _, IMAGE_ICON, size, size, LR_DEFAULTCOLOR) as HICON
+        };
+        let icons = Self {
+            large: load(SM_CXICON),
+            small: load(SM_CXSMICON),
+        };
+        if icons.large.is_null() || icons.small.is_null() {
+            return Err(last_error("Cannot load the application icon"));
+        }
+        Ok(icons)
+    }
+
+    unsafe fn apply(&self, window: HWND) {
+        SendMessageW(window, WM_SETICON, ICON_BIG as usize, self.large as isize);
+        SendMessageW(window, WM_SETICON, ICON_SMALL as usize, self.small as isize);
+    }
+}
+
+impl Drop for Icons {
+    fn drop(&mut self) {
+        for icon in [self.large, self.small] {
+            if !icon.is_null() {
+                unsafe {
+                    DestroyIcon(icon);
+                }
+            }
+        }
+    }
+}
+
 struct App {
     window: HWND,
     dpi: Cell<Dpi>,
     fonts: RefCell<Fonts>,
+    icons: RefCell<Icons>,
     controls: RefCell<Vec<Control>>,
     calculator: Cell<Calculator>,
     updating: Cell<bool>,
@@ -217,6 +258,7 @@ impl App {
             window,
             dpi: Cell::new(dpi),
             fonts: RefCell::new(Fonts::create(dpi)?),
+            icons: RefCell::new(Icons::create(dpi)?),
             controls: RefCell::new(Vec::new()),
             calculator: Cell::new(Calculator::default()),
             updating: Cell::new(false),
@@ -358,6 +400,7 @@ impl App {
         SetWindowTextW(shift, wide("1").as_ptr());
         app.add_tooltip(shift, "Number of bits to shift (1 through 63).")?;
         app.control("STATIC", "", 0, 0, (24, 184, 720, 13), 1090)?;
+        app.icons.borrow().apply(window);
         Ok(app)
     }
 
@@ -399,7 +442,11 @@ impl App {
     }
 
     unsafe fn change_dpi(&self, dpi: Dpi, suggested: RECT) -> Result<(), String> {
+        let icons = Icons::create(dpi)?;
         let old_fonts = self.fonts.replace(Fonts::create(dpi)?);
+        let old_icons = self.icons.replace(icons);
+        self.icons.borrow().apply(self.window);
+        drop(old_icons);
         self.dpi.set(dpi);
         for control in self.controls.borrow().iter() {
             let font = self.fonts.borrow().control(control.id);
@@ -962,7 +1009,7 @@ unsafe fn create_window() -> Result<HWND, String> {
         style: CS_HREDRAW | CS_VREDRAW,
         lpfnWndProc: Some(window_proc),
         hInstance: instance,
-        hIcon: LoadIconW(null_mut(), IDI_APPLICATION),
+        hIcon: LoadIconW(instance, 1 as _),
         hCursor: LoadCursorW(null_mut(), IDC_ARROW),
         lpszClassName: class_name.as_ptr(),
         ..zeroed()

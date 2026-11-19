@@ -143,6 +143,8 @@ try {
     $rect = New-Object HexUiTest+Rect
     $null = [HexUiTest]::GetClientRect($window, [ref]$rect)
     $dpi = [HexUiTest]::GetDpiForWindow($window)
+    Assert-Equal ([HexUiTest]::Message($window, 0x7F, 1, 0) -ne [IntPtr]::Zero) $true 'Application taskbar icon is set'
+    Assert-Equal ([HexUiTest]::Message($window, 0x7F, 0, 0) -ne [IntPtr]::Zero) $true 'Application small icon is set'
     Assert-Equal ([HexUiTest]::AreDpiAwarenessContextsEqual([HexUiTest]::GetWindowDpiAwarenessContext($window), [IntPtr](-4))) $true 'Per-monitor V2 DPI awareness'
     Assert-Equal ($rect.Right - $rect.Left) ([int][Math]::Floor(768 * $dpi / 96.0 + 0.5)) 'DPI-scaled client width'
     Assert-Equal ($rect.Bottom - $rect.Top) ([int][Math]::Floor(197 * $dpi / 96.0 + 0.5)) 'DPI-scaled client height'
