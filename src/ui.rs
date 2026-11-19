@@ -1,3 +1,5 @@
+mod styles;
+
 use std::{
     cell::{Cell, RefCell},
     ffi::c_void,
@@ -6,6 +8,7 @@ use std::{
 };
 
 use hex_calculator::{Base, CalcError, Calculator, Operation, Register};
+use styles::Style;
 use windows_sys::Win32::{
     Foundation::*,
     Graphics::Gdi::*,
@@ -13,21 +16,14 @@ use windows_sys::Win32::{
     UI::{
         Controls::*,
         HiDpi::*,
-        Input::KeyboardAndMouse::{EnableWindow, GetKeyState, SetFocus, VK_CONTROL},
+        Input::KeyboardAndMouse::{EnableWindow, GetFocus, GetKeyState, SetFocus, VK_CONTROL},
         Shell::{DefSubclassProc, SetWindowSubclass},
         WindowsAndMessaging::*,
     },
 };
 
-const WIDTH: i32 = 768;
-const HEIGHT: i32 = 197;
-const GOLD: COLORREF = rgb(255, 229, 125);
-const BACKGROUND: COLORREF = rgb(213, 217, 215);
-const BLUE: COLORREF = rgb(0, 0, 240);
 const RED: COLORREF = rgb(220, 0, 0);
 const CLASS: &str = "HexCalculator";
-const FONT_FACE: &str = "Microsoft Sans Serif";
-const COMPACT_FONT_FACE: &str = "Tahoma";
 const WINDOW_STYLE: u32 = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
 const WINDOW_EXTENDED_STYLE: u32 = WS_EX_CONTROLPARENT | WS_EX_APPWINDOW | WS_EX_DLGMODALFRAME;
 
@@ -42,11 +38,11 @@ const FIELDS: [(u16, Register, Base); 9] = [
     (1007, Register::C, Base::Binary),
     (1008, Register::C, Base::Hex),
 ];
-const OPERATIONS: [(u16, Operation, &str); 4] = [
-    (1059, Operation::And, "A && B"),
-    (1060, Operation::Or, "A | B"),
-    (1061, Operation::Xor, "A ^ B"),
-    (1062, Operation::Nop, "NOP"),
+const OPERATIONS: [(u16, Operation); 4] = [
+    (1059, Operation::And),
+    (1060, Operation::Or),
+    (1061, Operation::Xor),
+    (1062, Operation::Nop),
 ];
 
 const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
@@ -90,39 +86,46 @@ struct Fonts {
 }
 
 impl Fonts {
-    unsafe fn create(dpi: Dpi) -> Result<Self, String> {
-        let mut fonts = Self {
-            edit: font(FONT_FACE, dpi.scale(-11), 400),
-            label: font(FONT_FACE, dpi.scale(-19), 700),
-            heading: font(COMPACT_FONT_FACE, dpi.scale(-12), 700),
-            equation: font(FONT_FACE, dpi.scale(-16), 700),
-            button: font(FONT_FACE, dpi.scale(-13), 400),
-            bit: font(COMPACT_FONT_FACE, dpi.scale(-10), 400),
-        };
+    unsafe fn create(dpi: Dpi, style: &dyn Style) -> Result<Self, String> {
+        let mut fonts = style.fonts(dpi);
         if fonts.handles().iter().any(|handle| handle.is_null()) {
             return Err(last_error("Cannot create calculator fonts"));
         }
         // Fractional scaling can round each digit up enough to clip a 64-bit value.
+        let (_, _, binary_width, _) = style.rect(1000).ok_or("Missing binary field layout")?;
+        let (_, _, bit_width, _) = style.rect(4001).ok_or("Missing bit layout")?;
         let dc = CreateCompatibleDC(null_mut());
         if dc.is_null() {
             return Err(last_error("Cannot measure calculator fonts"));
         }
-        for (handle, face, mut height, value, available) in [
+        let border = if style.edit_ex_style() & WS_EX_CLIENTEDGE != 0 {
+            GetSystemMetricsForDpi(SM_CXEDGE, dpi.0)
+        } else {
+            0
+        };
+        for (handle, value, available) in [
             (
                 &mut fonts.edit,
-                FONT_FACE,
-                dpi.scale(11),
                 "0".repeat(64),
-                dpi.scale(390) - 2 * GetSystemMetricsForDpi(SM_CXEDGE, dpi.0),
+                dpi.scale(binary_width - 2 * style.edit_inset()) - 2 * border,
             ),
             (
                 &mut fonts.bit,
-                COMPACT_FONT_FACE,
-                dpi.scale(10),
                 "63".into(),
-                dpi.scale(12) - dpi.scale(2),
+                dpi.scale(bit_width) - dpi.scale(2),
             ),
         ] {
+            let mut spec = LOGFONTW::default();
+            if GetObjectW(
+                *handle,
+                size_of::<LOGFONTW>() as i32,
+                (&mut spec as *mut LOGFONTW).cast(),
+            ) == 0
+            {
+                let error = last_error("Cannot read calculator font");
+                DeleteDC(dc);
+                return Err(error);
+            }
             let value = wide(&value);
             loop {
                 let old = SelectObject(dc, *handle);
@@ -138,13 +141,13 @@ impl Fonts {
                 if size.cx <= available {
                     break;
                 }
-                height -= 1;
-                if height == 0 {
+                spec.lfHeight += 1;
+                if spec.lfHeight == 0 {
                     DeleteDC(dc);
                     return Err("Cannot fit the font in its control".into());
                 }
                 DeleteObject(*handle);
-                *handle = font(face, -height, 400);
+                *handle = CreateFontIndirectW(&spec);
                 if handle.is_null() {
                     let error = last_error("Cannot resize calculator font");
                     DeleteDC(dc);
@@ -165,16 +168,6 @@ impl Fonts {
             self.button,
             self.bit,
         ]
-    }
-
-    fn control(&self, id: u16) -> HFONT {
-        if (4001..=4064).contains(&id) {
-            self.bit
-        } else if OPERATIONS.iter().any(|op| op.0 == id) {
-            self.button
-        } else {
-            self.edit
-        }
     }
 }
 
@@ -238,6 +231,7 @@ impl Drop for Icons {
 
 struct App {
     window: HWND,
+    style: &'static dyn Style,
     dpi: Cell<Dpi>,
     fonts: RefCell<Fonts>,
     icons: RefCell<Icons>,
@@ -247,17 +241,16 @@ struct App {
     error: Cell<Option<(Register, CalcError)>>,
     tooltip: HWND,
     tooltip_text: Vec<Vec<u16>>,
-    gold_brush: HBRUSH,
-    background_brush: HBRUSH,
 }
 
 impl App {
-    unsafe fn create(window: HWND) -> Result<Box<Self>, String> {
+    unsafe fn create(window: HWND, style: &'static dyn Style) -> Result<Box<Self>, String> {
         let dpi = Dpi(GetDpiForWindow(window));
         let mut app = Box::new(Self {
             window,
+            style,
             dpi: Cell::new(dpi),
-            fonts: RefCell::new(Fonts::create(dpi)?),
+            fonts: RefCell::new(Fonts::create(dpi, style)?),
             icons: RefCell::new(Icons::create(dpi)?),
             controls: RefCell::new(Vec::new()),
             calculator: Cell::new(Calculator::default()),
@@ -265,15 +258,7 @@ impl App {
             error: Cell::new(None),
             tooltip: null_mut(),
             tooltip_text: Vec::new(),
-            gold_brush: CreateSolidBrush(GOLD),
-            background_brush: CreateSolidBrush(BACKGROUND),
         });
-        if [app.gold_brush, app.background_brush]
-            .iter()
-            .any(|handle| handle.is_null())
-        {
-            return Err(last_error("Cannot create calculator drawing resources"));
-        }
         let common = INITCOMMONCONTROLSEX {
             dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
             dwICC: ICC_WIN95_CLASSES,
@@ -305,9 +290,8 @@ impl App {
             let child = app.control(
                 "BUTTON",
                 &format!("Bit {bit}"),
-                BS_OWNERDRAW as u32,
+                style.button_style((4001 + bit) as u16),
                 0,
-                (column * 12, 0, 12, 27),
                 (4001 + bit) as u16,
             )?;
             app.add_tooltip(
@@ -316,75 +300,44 @@ impl App {
             )?;
         }
         for column in 0..16 {
-            let child = app.edit(
-                (1034 - column) as u16,
-                (column * 48, 27, 48, 23),
-                false,
-                true,
-            )?;
+            let child = app.edit((1034 - column) as u16, false, true)?;
             app.add_tooltip(child, "Hexadecimal nibble of the selected row, most significant first. Type 0-F to edit A or B directly. C is read-only.")?;
         }
-        for (index, (id, register, base)) in FIELDS.iter().enumerate() {
-            let (x, width) = match base {
-                Base::Decimal => (48, 132),
-                Base::Binary => (204, 390),
-                Base::Hex => (618, 114),
-            };
-            let y = [66, 92, 131][index / 3];
-            let child = app.edit(*id, (x, y, width, 23), *register == Register::C, false)?;
-            let help = if *register == Register::C {
+        for (id, register, _) in FIELDS {
+            let child = app.edit(id, register == Register::C, false)?;
+            let help = if register == Register::C {
                 "C is the result of the selected operation. Select this row to display C in the LEDs and nibble strip. Ctrl+C copies the result."
             } else {
                 "Enter an unsigned 64-bit number in this base. Other bases and C update immediately. Select A or B to edit its LEDs or hexadecimal nibbles. Ctrl+A selects all; Ctrl+V pastes."
             };
             app.add_tooltip(child, help)?;
         }
-        for (id, label, rect, help) in [
+        for (id, label, help) in [
             (
                 1035,
                 "<<",
-                (180, 66, 24, 26),
                 "A = A << Shift-Value. Overflow leaves A unchanged.",
             ),
-            (
-                1036,
-                ">>",
-                (594, 66, 24, 26),
-                "A = A >> Shift-Value (logical right shift).",
-            ),
+            (1036, ">>", "A = A >> Shift-Value (logical right shift)."),
             (
                 1071,
                 "<<",
-                (180, 92, 24, 26),
                 "B = B << Shift-Value. Overflow leaves B unchanged.",
             ),
-            (
-                1072,
-                ">>",
-                (594, 92, 24, 26),
-                "B = B >> Shift-Value (logical right shift).",
-            ),
-            (1063, "~", (732, 66, 21, 26), "A = ~A. Invert all 64 bits."),
-            (1075, "~", (732, 92, 21, 26), "B = ~B. Invert all 64 bits."),
+            (1072, ">>", "B = B >> Shift-Value (logical right shift)."),
+            (1063, "~", "A = ~A. Invert all 64 bits."),
+            (1075, "~", "B = ~B. Invert all 64 bits."),
         ] {
-            let child = app.control(
-                "BUTTON",
-                label,
-                WS_TABSTOP | BS_PUSHBUTTON as u32,
-                0,
-                rect,
-                id,
-            )?;
+            let child = app.control("BUTTON", label, WS_TABSTOP | style.button_style(id), 0, id)?;
             app.add_tooltip(child, help)?;
         }
-        for (index, (id, _, label)) in OPERATIONS.iter().enumerate() {
+        for (id, _) in OPERATIONS {
             let child = app.control(
                 "BUTTON",
-                label,
+                style.operation_label(id),
                 WS_TABSTOP | BS_OWNERDRAW as u32,
                 0,
-                (48 + index as i32 * 48, 164, 45, 20),
-                *id,
+                id,
             )?;
             app.add_tooltip(
                 child,
@@ -396,10 +349,10 @@ impl App {
                 },
             )?;
         }
-        let shift = app.edit(1080, (570, 164, 24, 20), false, false)?;
+        let shift = app.edit(1080, false, false)?;
         SetWindowTextW(shift, wide("1").as_ptr());
         app.add_tooltip(shift, "Number of bits to shift (1 through 63).")?;
-        app.control("STATIC", "", 0, 0, (24, 184, 720, 13), 1090)?;
+        app.control("STATIC", "", 0, 0, 1090)?;
         {
             let mut controls = app.controls.borrow_mut();
             controls.sort_by_key(|control| (control.rect.1, control.rect.0));
@@ -430,9 +383,21 @@ impl App {
         text: &str,
         style: u32,
         extended: u32,
-        rect: (i32, i32, i32, i32),
         id: u16,
     ) -> Result<HWND, String> {
+        let mut rect = self
+            .style
+            .rect(id)
+            .ok_or_else(|| format!("Missing layout for control {id}"))?;
+        if class == "EDIT" {
+            let inset = self.style.edit_inset();
+            rect = (
+                rect.0 + inset,
+                rect.1 + inset,
+                rect.2 - 2 * inset,
+                rect.3 - 2 * inset,
+            );
+        }
         let pixels = self.dpi.get().rect(rect);
         let child = CreateWindowExW(
             extended,
@@ -451,7 +416,7 @@ impl App {
         if child.is_null() {
             return Err(last_error(&format!("Cannot create control {id}")));
         }
-        let font = self.fonts.borrow().control(id);
+        let font = self.style.control_font(id, &self.fonts.borrow());
         SendMessageW(child, WM_SETFONT, font as usize, 0);
         self.controls.borrow_mut().push(Control {
             window: child,
@@ -463,13 +428,13 @@ impl App {
 
     unsafe fn change_dpi(&self, dpi: Dpi, suggested: RECT) -> Result<(), String> {
         let icons = Icons::create(dpi)?;
-        let old_fonts = self.fonts.replace(Fonts::create(dpi)?);
+        let old_fonts = self.fonts.replace(Fonts::create(dpi, self.style)?);
         let old_icons = self.icons.replace(icons);
         self.icons.borrow().apply(self.window);
         drop(old_icons);
         self.dpi.set(dpi);
         for control in self.controls.borrow().iter() {
-            let font = self.fonts.borrow().control(control.id);
+            let font = self.style.control_font(control.id, &self.fonts.borrow());
             SendMessageW(control.window, WM_SETFONT, font as usize, 0);
         }
         for control in self.controls.borrow().iter() {
@@ -510,13 +475,7 @@ impl App {
         Ok(())
     }
 
-    unsafe fn edit(
-        &self,
-        id: u16,
-        rect: (i32, i32, i32, i32),
-        readonly: bool,
-        centered: bool,
-    ) -> Result<HWND, String> {
+    unsafe fn edit(&self, id: u16, readonly: bool, centered: bool) -> Result<HWND, String> {
         let alignment = if centered { ES_CENTER } else { ES_RIGHT };
         let nibble = (1019..=1034).contains(&id);
         let style = WS_TABSTOP
@@ -524,7 +483,15 @@ impl App {
             | ES_AUTOHSCROLL as u32
             | if nibble { ES_UPPERCASE as u32 } else { 0 }
             | if readonly { ES_READONLY as u32 } else { 0 };
-        let child = self.control("EDIT", "0", style, WS_EX_CLIENTEDGE, rect, id)?;
+        let child = self.control("EDIT", "0", style, self.style.edit_ex_style(), id)?;
+        if self.style.edit_inset() != 0 {
+            SendMessageW(
+                child,
+                EM_SETMARGINS,
+                (EC_LEFTMARGIN | EC_RIGHTMARGIN) as usize,
+                0,
+            );
+        }
         SendMessageW(child, EM_SETLIMITTEXT, if nibble { 1 } else { 80 }, 0);
         if SetWindowSubclass(child, Some(edit_proc), 1, 0) == 0 {
             return Err(last_error("Cannot initialize edit keyboard support"));
@@ -590,7 +557,7 @@ impl App {
             );
             InvalidateRect(child, null(), 0);
         }
-        for (id, _, _) in OPERATIONS {
+        for (id, _) in OPERATIONS {
             InvalidateRect(self.field(id), null(), 0);
         }
         self.update_status();
@@ -603,13 +570,16 @@ impl App {
             .error
             .get()
             .map(|(row, error)| format!("{row:?}: {error}"))
-            .unwrap_or_default();
+            .unwrap_or_else(|| self.style.help(self.calculator.get()));
         SetWindowTextW(self.field(1090), wide(&text).as_ptr());
     }
 
     unsafe fn command(&self, id: u16, notification: u16) {
         if self.updating.get() {
             return;
+        }
+        if matches!(u32::from(notification), EN_SETFOCUS | EN_KILLFOCUS) {
+            InvalidateRect(self.window, null(), 0);
         }
         if let Some((_, register, base)) = FIELDS.iter().find(|field| field.0 == id) {
             if notification as u32 == EN_SETFOCUS {
@@ -652,7 +622,7 @@ impl App {
         if notification as u32 != BN_CLICKED {
             return;
         }
-        if let Some((_, operation, _)) = OPERATIONS.iter().find(|op| op.0 == id) {
+        if let Some((_, operation)) = OPERATIONS.iter().find(|op| op.0 == id) {
             let mut calc = self.calculator.get();
             calc.operation = *operation;
             self.calculator.set(calc);
@@ -735,150 +705,25 @@ impl App {
         let dc = BeginPaint(self.window, &mut paint);
         let mut bounds = RECT::default();
         GetClientRect(self.window, &mut bounds);
-        FillRect(dc, &bounds, self.background_brush);
+        styles::fill(dc, &bounds, self.style.background());
         SetBkMode(dc, TRANSPARENT as i32);
-        SelectObject(dc, fonts.heading);
-        SetTextColor(dc, BLUE);
-        for (x, label) in [(48, "dec"), (204, "bin"), (618, "hex")] {
-            text(
-                dc,
-                dpi.scale(x + 4),
-                dpi.scale(53),
-                &format!("input {label}"),
-            );
-            text(
-                dc,
-                dpi.scale(x + 4),
-                dpi.scale(118),
-                &format!("result {label}"),
-            );
-        }
-        text(dc, dpi.scale(498), dpi.scale(168), "Shift-Value:");
-        SelectObject(dc, fonts.label);
-        SetTextColor(dc, rgb(0, 0, 0));
-        for (row, y) in [("A", 65), ("B", 91), ("C", 130)] {
-            text(dc, dpi.scale(26), dpi.scale(y), row);
-        }
-        SelectObject(dc, fonts.equation);
-        text(dc, dpi.scale(25), dpi.scale(162), "C=");
-        let y = match self.calculator.get().active {
-            Register::A => 73,
-            Register::B => 99,
-            Register::C => 138,
-        };
-        let marker = dpi.rect((7, y, 13, 13));
-        let brush = CreateSolidBrush(RED);
-        FillRect(dc, &marker, brush);
-        DeleteObject(brush);
+        self.style.paint(
+            dc,
+            dpi,
+            &fonts,
+            self.calculator.get(),
+            GetDlgCtrlID(GetFocus()) as u16,
+        );
         EndPaint(self.window, &paint);
     }
 
     unsafe fn draw_control(&self, item: &DRAWITEMSTRUCT) {
-        let dpi = self.dpi.get();
-        let fonts = self.fonts.borrow();
-        let id = item.CtlID as u16;
-        let dc = item.hDC;
-        let mut rect = item.rcItem;
-        if (4001..=4064).contains(&id) {
-            let bit = id - 4001;
-            let calc = self.calculator.get();
-            let on = calc.value(calc.active) & (1u64 << bit) != 0;
-            FillRect(dc, &rect, self.background_brush);
-            let old_brush = SelectObject(dc, GetStockObject(DC_BRUSH));
-            let old_pen = SelectObject(dc, GetStockObject(DC_PEN));
-            SetDCBrushColor(
-                dc,
-                if on {
-                    rgb(255, 213, 82)
-                } else {
-                    rgb(183, 192, 199)
-                },
-            );
-            SetDCPenColor(
-                dc,
-                if on {
-                    rgb(151, 110, 20)
-                } else {
-                    rgb(108, 120, 130)
-                },
-            );
-            Ellipse(dc, dpi.scale(1), dpi.scale(1), dpi.scale(11), dpi.scale(11));
-            let highlight = if on {
-                rgb(255, 248, 204)
-            } else {
-                rgb(225, 230, 234)
-            };
-            SetDCBrushColor(dc, highlight);
-            SetDCPenColor(dc, highlight);
-            Ellipse(dc, dpi.scale(3), dpi.scale(3), dpi.scale(6), dpi.scale(5));
-            SelectObject(dc, old_pen);
-            SelectObject(dc, old_brush);
-            SelectObject(dc, fonts.bit);
-            SetTextColor(dc, rgb(40, 48, 55));
-            SetBkMode(dc, TRANSPARENT as i32);
-            rect.top = dpi.scale(13);
-            let label = wide(&bit.to_string());
-            DrawTextW(
-                dc,
-                label.as_ptr(),
-                -1,
-                &mut rect,
-                DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-            );
-            if item.itemState & ODS_FOCUS != 0 {
-                DrawFocusRect(dc, &item.rcItem);
-            }
-            return;
-        }
-        let selected = OPERATIONS
-            .iter()
-            .any(|op| op.0 == id && op.1 == self.calculator.get().operation);
-        let brush = CreateSolidBrush(if selected {
-            rgb(255, 255, 0)
-        } else {
-            rgb(205, 205, 205)
-        });
-        FillRect(dc, &rect, brush);
-        DeleteObject(brush);
-        DrawEdge(
-            dc,
-            &mut rect,
-            if item.itemState & ODS_SELECTED != 0 {
-                EDGE_SUNKEN
-            } else {
-                EDGE_RAISED
-            },
-            BF_RECT,
+        self.style.draw_button(
+            item,
+            self.dpi.get(),
+            &self.fonts.borrow(),
+            self.calculator.get(),
         );
-        SetBkMode(dc, TRANSPARENT as i32);
-        SelectObject(dc, fonts.button);
-        SetTextColor(dc, if selected { RED } else { rgb(64, 64, 64) });
-        let label = window_text(item.hwndItem);
-        let label = if id == 1059 { "A & B" } else { &label };
-        let label = wide(label);
-        DrawTextW(
-            dc,
-            label.as_ptr(),
-            -1,
-            &mut rect,
-            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
-        );
-        if item.itemState & ODS_FOCUS != 0 {
-            InflateRect(&mut rect, dpi.scale(-3), dpi.scale(-3));
-            DrawFocusRect(dc, &rect);
-        }
-    }
-}
-
-impl Drop for App {
-    fn drop(&mut self) {
-        unsafe {
-            for object in [self.gold_brush, self.background_brush] {
-                if !object.is_null() {
-                    DeleteObject(object);
-                }
-            }
-        }
     }
 }
 
@@ -943,7 +788,9 @@ unsafe extern "system" fn window_proc(
     lparam: LPARAM,
 ) -> LRESULT {
     if message == WM_CREATE {
-        return match App::create(window) {
+        let creation = &*(lparam as *const CREATESTRUCTW);
+        let legacy = *(creation.lpCreateParams as *const bool);
+        return match App::create(window, styles::choose(legacy)) {
             Ok(app) => {
                 let app = Box::into_raw(app);
                 SetWindowLongPtrW(window, GWLP_USERDATA, app as isize);
@@ -984,14 +831,19 @@ unsafe extern "system" fn window_proc(
             }
             WM_CTLCOLOREDIT | WM_CTLCOLORSTATIC => {
                 let dc = wparam as HDC;
-                if GetDlgCtrlID(lparam as HWND) == 1090 {
-                    SetBkColor(dc, BACKGROUND);
-                    SetTextColor(dc, RED);
-                    return app.background_brush as isize;
-                }
-                SetBkColor(dc, GOLD);
-                SetTextColor(dc, rgb(0, 0, 0));
-                return app.gold_brush as isize;
+                let id = GetDlgCtrlID(lparam as HWND) as u16;
+                let (background, foreground) = app.style.edit_colors(id, app.calculator.get());
+                SetBkColor(dc, background);
+                SetTextColor(
+                    dc,
+                    if id == 1090 && app.error.get().is_some() {
+                        RED
+                    } else {
+                        foreground
+                    },
+                );
+                SetDCBrushColor(dc, background);
+                return GetStockObject(DC_BRUSH) as isize;
             }
             WM_SETFOCUS => {
                 SetFocus(app.field(1001));
@@ -1022,7 +874,9 @@ pub fn show_startup_error(error: &str) {
     }
 }
 
-unsafe fn create_window() -> Result<HWND, String> {
+unsafe fn create_window(legacy: bool) -> Result<HWND, String> {
+    let style = styles::choose(legacy);
+    let (width, height) = style.size();
     let instance = GetModuleHandleW(null());
     let class_name = wide(CLASS);
     let class = WNDCLASSW {
@@ -1038,7 +892,7 @@ unsafe fn create_window() -> Result<HWND, String> {
         return Err(last_error("Cannot register calculator window"));
     }
     let dpi = Dpi(GetDpiForSystem());
-    let mut rect = dpi.rect((0, 0, WIDTH, HEIGHT));
+    let mut rect = dpi.rect((0, 0, width, height));
     if AdjustWindowRectExForDpi(&mut rect, WINDOW_STYLE, 0, WINDOW_EXTENDED_STYLE, dpi.0) == 0 {
         return Err(last_error("Cannot size calculator window"));
     }
@@ -1054,13 +908,13 @@ unsafe fn create_window() -> Result<HWND, String> {
         null_mut(),
         null_mut(),
         instance,
-        null::<c_void>(),
+        &legacy as *const bool as *const c_void,
     );
     if window.is_null() {
         return Err(last_error("Cannot create calculator window"));
     }
     let dpi = Dpi(GetDpiForWindow(window));
-    let mut rect = dpi.rect((0, 0, WIDTH, HEIGHT));
+    let mut rect = dpi.rect((0, 0, width, height));
     if AdjustWindowRectExForDpi(&mut rect, WINDOW_STYLE, 0, WINDOW_EXTENDED_STYLE, dpi.0) == 0 {
         let error = last_error("Cannot size calculator for its monitor");
         DestroyWindow(window);
@@ -1088,7 +942,36 @@ pub fn run() -> Result<(), String> {
         if SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) == 0 {
             return Err(last_error("Cannot enable per-monitor DPI awareness"));
         }
-        let window = create_window()?;
+    }
+    let mut legacy = false;
+    for argument in std::env::args_os().skip(1) {
+        if argument == "--legacy" {
+            legacy = true;
+        } else if argument == "--help" || argument == "-h" {
+            unsafe {
+                MessageBoxW(
+                    null_mut(),
+                    wide(
+                        "Usage: hex-calculator.exe [--legacy]\n\n\
+                     Launch without arguments for the modern interface.\n\
+                     Use --legacy for the classic compact interface.\n\n\
+                     Both interfaces support the same calculator features.",
+                    )
+                    .as_ptr(),
+                    wide("Hex Calculator").as_ptr(),
+                    MB_OK | MB_ICONINFORMATION,
+                );
+            }
+            return Ok(());
+        } else {
+            return Err(format!(
+                "Unknown option: {}\nUsage: hex-calculator.exe [--legacy]",
+                argument.to_string_lossy()
+            ));
+        }
+    }
+    unsafe {
+        let window = create_window(legacy)?;
         ShowWindow(window, SW_SHOWNORMAL);
         UpdateWindow(window);
         let mut message: MSG = zeroed();

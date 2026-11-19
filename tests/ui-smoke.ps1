@@ -1,5 +1,6 @@
 param(
-    [string]$Executable = (Join-Path $PSScriptRoot '..\target\release\hex-calculator.exe')
+    [string]$Executable = (Join-Path $PSScriptRoot '..\target\release\hex-calculator.exe'),
+    [switch]$Legacy
 )
 
 $ErrorActionPreference = 'Stop'
@@ -143,7 +144,9 @@ function Select-Row($window, [int]$id) {
     $null = [HexUiTest]::Message((Field $window $id), 7, 0, 0)
 }
 function Start-Calculator([string]$path) {
-    $process = Start-Process -FilePath (Resolve-Path $path).Path -PassThru
+    $start = @{FilePath = (Resolve-Path $path).Path; PassThru = $true}
+    if ($Legacy) { $start.ArgumentList = '--legacy' }
+    $process = Start-Process @start
     $script:started += $process
     if (-not $process.WaitForInputIdle(10000)) { throw "Calculator did not become idle." }
     $process.Refresh()
@@ -163,14 +166,16 @@ try {
     Assert-Equal ([HexUiTest]::Message($window, 0x7F, 1, 0) -ne [IntPtr]::Zero) $true 'Application taskbar icon is set'
     Assert-Equal ([HexUiTest]::Message($window, 0x7F, 0, 0) -ne [IntPtr]::Zero) $true 'Application small icon is set'
     Assert-Equal ([HexUiTest]::AreDpiAwarenessContextsEqual([HexUiTest]::GetWindowDpiAwarenessContext($window), [IntPtr](-4))) $true 'Per-monitor V2 DPI awareness'
-    Assert-Equal ($rect.Right - $rect.Left) ([int][Math]::Floor(768 * $dpi / 96.0 + 0.5)) 'DPI-scaled client width'
-    Assert-Equal ($rect.Bottom - $rect.Top) ([int][Math]::Floor(197 * $dpi / 96.0 + 0.5)) 'DPI-scaled client height'
-    $tabIds = @(1034..1019) + @(
-        1001, 1035, 1000, 1036, 1002, 1063,
-        1003, 1071, 1004, 1072, 1005, 1075,
-        1006, 1007, 1008,
-        1059, 1060, 1061, 1062, 1080
-    )
+    $width = if ($Legacy) { 768 } else { 880 }
+    $height = if ($Legacy) { 197 } else { 320 }
+    Assert-Equal ($rect.Right - $rect.Left) ([int][Math]::Floor($width * $dpi / 96.0 + 0.5)) 'DPI-scaled client width'
+    Assert-Equal ($rect.Bottom - $rect.Top) ([int][Math]::Floor($height * $dpi / 96.0 + 0.5)) 'DPI-scaled client height'
+    Assert-Equal (([HexUiTest]::GetWindowLongW($window, -16) -band 0x50000) -eq 0) $true 'Window remains fixed-size without maximize'
+    $tabIds = @(1034..1019) + $(if ($Legacy) {
+        @(1001, 1035, 1000, 1036, 1002, 1063, 1003, 1071, 1004, 1072, 1005, 1075)
+    } else {
+        @(1035, 1036, 1063, 1001, 1000, 1002, 1071, 1072, 1075, 1003, 1004, 1005)
+    }) + @(1006, 1007, 1008, 1059, 1060, 1061, 1062, 1080)
     for ($i = 0; $i -lt $tabIds.Count; $i++) {
         $current = Field $window $tabIds[$i]
         $next = Field $window $tabIds[($i + 1) % $tabIds.Count]
@@ -203,7 +208,8 @@ try {
         Assert-Equal ($size.Width -le ($textRect.Right - $textRect.Left)) $true 'Full unsigned value fits field width'
         Assert-Equal ($size.Height -le ($textRect.Bottom - $textRect.Top)) $true 'Font fits field height'
         Assert-Equal ([HexUiTest]::GetWindowLongW($field, -16) -band 3) 2 'Numeric field right alignment'
-        Assert-Equal ([HexUiTest]::Font($field)).Face 'Microsoft Sans Serif' 'Scalable sans-serif input font'
+        $numberFont = if ($Legacy) { 'Microsoft Sans Serif' } else { 'Consolas' }
+        Assert-Equal ([HexUiTest]::Font($field)).Face $numberFont 'Scalable numeric input font'
     }
 
     $values = @('0', '1', '240', '170', '9223372036854775809', '18446744073709551615') |
@@ -273,7 +279,7 @@ try {
         Assert-Equal (Read-Field $window 1005) 'FEDCBA9076543210' 'Invalid nibble preserves B'
     }
     Set-Field $window 1019 'F'
-    Assert-Equal (Read-Field $window 1090) '' 'Valid nibble clears validation error'
+    Assert-Equal (Read-Field $window 1090) $(if ($Legacy) { '' } else { 'Click a bit or edit a nibble to change B.' }) 'Valid nibble clears validation error'
     Assert-Equal (Read-Field $window 1005) 'FEDCBA907654321F' 'Nibble edit recovers after invalid input'
     Set-Field $window 1019 ''
     Assert-Equal (Read-Field $window 1005) 'FEDCBA9076543210' 'Clearing a nibble sets it to zero'
@@ -306,7 +312,8 @@ try {
     Assert-Equal (Read-Field $window 1005) '2' 'B LED editing'
     Assert-Equal (Read-Field $window 1002) '8000000000000000' 'B editing preserves A'
     $bit = Field $window 4002
-    $labelPoint = ([int][Math]::Floor(20 * $dpi / 96.0 + 0.5) -shl 16) -bor [int][Math]::Floor(6 * $dpi / 96.0 + 0.5)
+    $labelY = if ($Legacy) { 20 } else { 6 }
+    $labelPoint = ([int][Math]::Floor($labelY * $dpi / 96.0 + 0.5) -shl 16) -bor [int][Math]::Floor(6 * $dpi / 96.0 + 0.5)
     $null = [HexUiTest]::Message($bit, 0x201, 1, $labelPoint)
     $null = [HexUiTest]::Message($bit, 0x202, 0, $labelPoint)
     Assert-Equal (Read-Field $window 1005) '0' 'Bit label click clears the selected B bit'
@@ -353,7 +360,7 @@ try {
         Assert-Equal (Read-Field $window $other) $expected 'Invalid input preserves operand'
         Set-Field $window 1002 '42'
     }
-    Assert-Equal (Read-Field $window 1090) '' 'Valid input clears error'
+    Assert-Equal (Read-Field $window 1090) $(if ($Legacy) { '' } else { 'Click a bit or edit a nibble to change A.' }) 'Valid input clears error'
     Set-Field $window 1002 ''
     Assert-Equal (Read-Field $window 1001) '0' 'Clearing a field means zero'
 
@@ -380,7 +387,7 @@ try {
     Assert-Equal ([HexUiTest]::GetDlgItem($window, 1074)) ([IntPtr]::Zero) 'Info button removed'
     $calculator.Refresh()
     Assert-Equal $calculator.Responding $true 'Application remains responsive'
-    Write-Output "PASS: $script:checks native UI assertions."
+    Write-Output "PASS: $script:checks native UI assertions (legacy: $Legacy)."
 }
 finally {
     foreach ($process in $started) {
