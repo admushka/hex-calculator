@@ -17,7 +17,16 @@ public static class HexUiTest {
         public byte Italic,Underline,StrikeOut,CharsetCode,OutPrecision,ClipPrecision,Quality,PitchAndFamily;
         [MarshalAs(UnmanagedType.ByValTStr,SizeConst=32)] public string Face;
     }
+    [StructLayout(LayoutKind.Sequential)]
+    struct GuiThreadInfo {
+        public uint Size,Flags;
+        public IntPtr Active,Focus,Capture,MenuOwner,MoveSize,Caret;
+        public Rect CaretRect;
+    }
     [DllImport("user32.dll")] public static extern IntPtr GetDlgItem(IntPtr h, int id);
+    [DllImport("user32.dll")] public static extern IntPtr GetNextDlgTabItem(IntPtr h,IntPtr control,bool previous);
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h,out uint process);
+    [DllImport("user32.dll",SetLastError=true)] static extern bool GetGUIThreadInfo(uint thread,ref GuiThreadInfo info);
     [DllImport("user32.dll")] public static extern IntPtr GetLastActivePopup(IntPtr h);
     [DllImport("user32.dll")] public static extern int GetWindowLongW(IntPtr h, int index);
     [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out Rect rect);
@@ -46,6 +55,14 @@ public static class HexUiTest {
         if(SendMessageTimeoutW(h,msg,(IntPtr)w,(IntPtr)l,2,3000,out result)==IntPtr.Zero)
             throw new Win32Exception(Marshal.GetLastWin32Error(),"UI message timed out or failed.");
         return result;
+    }
+    public static IntPtr Focus(IntPtr window) {
+        uint process;
+        var thread=GetWindowThreadProcessId(window,out process);
+        var info=new GuiThreadInfo {Size=(uint)Marshal.SizeOf(typeof(GuiThreadInfo))};
+        if(thread==0 || !GetGUIThreadInfo(thread,ref info))
+            throw new Win32Exception(Marshal.GetLastWin32Error(),"Cannot read calculator keyboard focus.");
+        return info.Focus;
     }
     public static void Set(IntPtr h,string text) {
         IntPtr result;
@@ -148,6 +165,33 @@ try {
     Assert-Equal ([HexUiTest]::AreDpiAwarenessContextsEqual([HexUiTest]::GetWindowDpiAwarenessContext($window), [IntPtr](-4))) $true 'Per-monitor V2 DPI awareness'
     Assert-Equal ($rect.Right - $rect.Left) ([int][Math]::Floor(768 * $dpi / 96.0 + 0.5)) 'DPI-scaled client width'
     Assert-Equal ($rect.Bottom - $rect.Top) ([int][Math]::Floor(197 * $dpi / 96.0 + 0.5)) 'DPI-scaled client height'
+    $tabIds = @(1034..1019) + @(
+        1001, 1035, 1000, 1036, 1002, 1063,
+        1003, 1071, 1004, 1072, 1005, 1075,
+        1006, 1007, 1008,
+        1059, 1060, 1061, 1062, 1080
+    )
+    for ($i = 0; $i -lt $tabIds.Count; $i++) {
+        $current = Field $window $tabIds[$i]
+        $next = Field $window $tabIds[($i + 1) % $tabIds.Count]
+        $previous = Field $window $tabIds[($i + $tabIds.Count - 1) % $tabIds.Count]
+        Assert-Equal ([HexUiTest]::GetNextDlgTabItem($window, $current, $false)) $next 'Tab follows left-to-right, top-to-bottom order'
+        Assert-Equal ([HexUiTest]::GetNextDlgTabItem($window, $current, $true)) $previous 'Shift+Tab follows reverse visual order'
+    }
+    $null = [HexUiTest]::Message($window, 7, 0, 0)
+    Assert-Equal ([HexUiTest]::Focus($window)) (Field $window 1001) 'Initial focus remains A decimal'
+    $start = [Array]::IndexOf($tabIds, 1001)
+    for ($i = 1; $i -le $tabIds.Count; $i++) {
+        $expected = Field $window $tabIds[($start + $i) % $tabIds.Count]
+        if (-not [HexUiTest]::PostMessageW([HexUiTest]::Focus($window), 0x100, [IntPtr]9, [IntPtr]0)) {
+            throw 'Cannot post the calculator Tab key.'
+        }
+        $deadline = [DateTime]::UtcNow.AddSeconds(2)
+        while ([HexUiTest]::Focus($window) -ne $expected -and [DateTime]::UtcNow -lt $deadline) {
+            Start-Sleep -Milliseconds 10
+        }
+        Assert-Equal ([HexUiTest]::Focus($window)) $expected 'Tab key moves focus through every control and wraps'
+    }
     foreach ($sample in @(
         @(1001, '18446744073709551615'), @(1003, '18446744073709551615'), @(1006, '18446744073709551615'),
         @(1000, ('1' * 64)), @(1004, ('1' * 64)), @(1007, ('1' * 64)),

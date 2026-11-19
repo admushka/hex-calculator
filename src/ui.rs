@@ -400,6 +400,26 @@ impl App {
         SetWindowTextW(shift, wide("1").as_ptr());
         app.add_tooltip(shift, "Number of bits to shift (1 through 63).")?;
         app.control("STATIC", "", 0, 0, (24, 184, 720, 13), 1090)?;
+        {
+            let mut controls = app.controls.borrow_mut();
+            controls.sort_by_key(|control| (control.rect.1, control.rect.0));
+            let mut previous = HWND_TOP;
+            for control in controls.iter() {
+                if SetWindowPos(
+                    control.window,
+                    previous,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                ) == 0
+                {
+                    return Err(last_error("Cannot set calculator tab order"));
+                }
+                previous = control.window;
+            }
+        }
         app.icons.borrow().apply(window);
         Ok(app)
     }
