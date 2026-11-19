@@ -26,6 +26,8 @@ const BACKGROUND: COLORREF = rgb(213, 217, 215);
 const BLUE: COLORREF = rgb(0, 0, 240);
 const RED: COLORREF = rgb(220, 0, 0);
 const CLASS: &str = "RustHexCalculator";
+const FONT_FACE: &str = "Microsoft Sans Serif";
+const COMPACT_FONT_FACE: &str = "Tahoma";
 const WINDOW_STYLE: u32 = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
 const WINDOW_EXTENDED_STYLE: u32 = WS_EX_CONTROLPARENT | WS_EX_APPWINDOW | WS_EX_DLGMODALFRAME;
 
@@ -90,12 +92,12 @@ struct Fonts {
 impl Fonts {
     unsafe fn create(dpi: Dpi) -> Result<Self, String> {
         let mut fonts = Self {
-            edit: font("Microsoft Sans Serif", dpi.scale(-11), 400),
-            label: font("Microsoft Sans Serif", dpi.scale(-19), 700),
-            heading: font("Tahoma", dpi.scale(-12), 700),
-            equation: font("Microsoft Sans Serif", dpi.scale(-16), 700),
-            button: font("Microsoft Sans Serif", dpi.scale(-13), 400),
-            bit: font("Tahoma", dpi.scale(-10), 400),
+            edit: font(FONT_FACE, dpi.scale(-11), 400),
+            label: font(FONT_FACE, dpi.scale(-19), 700),
+            heading: font(COMPACT_FONT_FACE, dpi.scale(-12), 700),
+            equation: font(FONT_FACE, dpi.scale(-16), 700),
+            button: font(FONT_FACE, dpi.scale(-13), 400),
+            bit: font(COMPACT_FONT_FACE, dpi.scale(-10), 400),
         };
         if fonts.handles().iter().any(|handle| handle.is_null()) {
             return Err(last_error("Cannot create calculator fonts"));
@@ -108,14 +110,14 @@ impl Fonts {
         for (handle, face, mut height, value, available) in [
             (
                 &mut fonts.edit,
-                "Microsoft Sans Serif",
+                FONT_FACE,
                 dpi.scale(11),
                 "0".repeat(64),
                 dpi.scale(390) - 2 * GetSystemMetricsForDpi(SM_CXEDGE, dpi.0),
             ),
             (
                 &mut fonts.bit,
-                "Tahoma",
+                COMPACT_FONT_FACE,
                 dpi.scale(10),
                 "63".into(),
                 dpi.scale(12) - dpi.scale(2),
