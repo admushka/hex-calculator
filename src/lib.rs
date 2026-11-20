@@ -68,13 +68,13 @@ pub enum CalcError {
 impl fmt::Display for CalcError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::InvalidDigit(Base::Decimal) => "Use decimal digits 0-9 (unsigned).",
-            Self::InvalidDigit(Base::Binary) => "Use binary digits 0 and 1.",
-            Self::InvalidDigit(Base::Hex) => "Use hexadecimal digits 0-9 and A-F (no 0x prefix).",
-            Self::Overflow => "Error: Overflow. The value must fit in 64 unsigned bits.",
-            Self::ShiftRange => "Shift value must be between 1 and 63.",
-            Self::NibbleRange => "Use one hexadecimal digit (0-F) per nibble.",
-            Self::ReadOnly => "C is a read-only result. Select A or B to edit bits or nibbles.",
+            Self::InvalidDigit(Base::Decimal) => "Use decimal digits 0-9.",
+            Self::InvalidDigit(Base::Binary) => "Use binary digits 0 or 1.",
+            Self::InvalidDigit(Base::Hex) => "Use hex digits 0-9 or A-F; no 0x.",
+            Self::Overflow => "Unsigned 64-bit overflow.",
+            Self::ShiftRange => "Shift must be 1-63.",
+            Self::NibbleRange => "Use one hex digit (0-F).",
+            Self::ReadOnly => "C is read-only; edit A or B.",
         })
     }
 }

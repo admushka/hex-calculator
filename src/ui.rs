@@ -38,6 +38,7 @@ const FIELDS: [(u16, Register, Base); 9] = [
     (1007, Register::C, Base::Binary),
     (1008, Register::C, Base::Hex),
 ];
+
 const OPERATIONS: [(u16, Operation); 4] = [
     (1059, Operation::And),
     (1060, Operation::Or),
@@ -53,8 +54,9 @@ fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(Some(0)).collect()
 }
 
-fn last_error(context: &str) -> String {
-    format!("{context}: {}", std::io::Error::last_os_error())
+fn fatal_error() -> ! {
+    show_message("Fatal error.", "Error", MB_ICONERROR);
+    std::process::exit(1);
 }
 
 #[derive(Clone, Copy)]
@@ -63,6 +65,7 @@ struct Dpi(u32);
 impl Dpi {
     fn scale(self, value: i32) -> i32 {
         let value = i64::from(value) * i64::from(self.0);
+
         ((value + value.signum() * 48) / 96) as i32
     }
 
@@ -86,23 +89,23 @@ struct Fonts {
 }
 
 impl Fonts {
-    unsafe fn create(dpi: Dpi, style: &dyn Style) -> Result<Self, String> {
+    unsafe fn create(dpi: Dpi, style: &dyn Style) -> Self {
         let mut fonts = style.fonts(dpi);
-        if fonts.handles().iter().any(|handle| handle.is_null()) {
-            return Err(last_error("Cannot create calculator fonts"));
-        }
+        assert!(fonts.handles().iter().all(|handle| !handle.is_null()));
+
         // Fractional scaling can round each digit up enough to clip a 64-bit value.
-        let (_, _, binary_width, _) = style.rect(1000).ok_or("Missing binary field layout")?;
-        let (_, _, bit_width, _) = style.rect(4001).ok_or("Missing bit layout")?;
+        let (_, _, binary_width, _) = style.rect(1000).unwrap();
+        let (_, _, bit_width, _) = style.rect(4001).unwrap();
+
         let dc = CreateCompatibleDC(null_mut());
-        if dc.is_null() {
-            return Err(last_error("Cannot measure calculator fonts"));
-        }
+        assert!(!dc.is_null());
+
         let border = if style.edit_ex_style() & WS_EX_CLIENTEDGE != 0 {
             GetSystemMetricsForDpi(SM_CXEDGE, dpi.0)
         } else {
             0
         };
+
         for (handle, value, available) in [
             (
                 &mut fonts.edit,
@@ -116,16 +119,14 @@ impl Fonts {
             ),
         ] {
             let mut spec = LOGFONTW::default();
-            if GetObjectW(
-                *handle,
-                size_of::<LOGFONTW>() as i32,
-                (&mut spec as *mut LOGFONTW).cast(),
-            ) == 0
-            {
-                let error = last_error("Cannot read calculator font");
-                DeleteDC(dc);
-                return Err(error);
-            }
+            assert!(
+                GetObjectW(
+                    *handle,
+                    size_of::<LOGFONTW>() as i32,
+                    (&mut spec as *mut LOGFONTW).cast(),
+                ) != 0,
+            );
+
             let value = wide(&value);
             loop {
                 let old = SelectObject(dc, *handle);
@@ -133,30 +134,24 @@ impl Fonts {
                 let measured =
                     GetTextExtentPoint32W(dc, value.as_ptr(), value.len() as i32 - 1, &mut size);
                 SelectObject(dc, old);
-                if measured == 0 {
-                    let error = last_error("Cannot measure calculator text");
-                    DeleteDC(dc);
-                    return Err(error);
-                }
+                assert!(measured != 0);
+
                 if size.cx <= available {
                     break;
                 }
+
                 spec.lfHeight += 1;
-                if spec.lfHeight == 0 {
-                    DeleteDC(dc);
-                    return Err("Cannot fit the font in its control".into());
-                }
+                assert!(spec.lfHeight != 0);
+
                 DeleteObject(*handle);
                 *handle = CreateFontIndirectW(&spec);
-                if handle.is_null() {
-                    let error = last_error("Cannot resize calculator font");
-                    DeleteDC(dc);
-                    return Err(error);
-                }
+                assert!(!handle.is_null());
             }
         }
+
         DeleteDC(dc);
-        Ok(fonts)
+
+        fonts
     }
 
     fn handles(&self) -> [HFONT; 6] {
@@ -196,20 +191,20 @@ struct Icons {
 }
 
 impl Icons {
-    unsafe fn create(dpi: Dpi) -> Result<Self, String> {
+    unsafe fn create(dpi: Dpi) -> Self {
         let instance = GetModuleHandleW(null());
         let load = |metric| {
             let size = GetSystemMetricsForDpi(metric, dpi.0);
             LoadImageW(instance, 1 as _, IMAGE_ICON, size, size, LR_DEFAULTCOLOR) as HICON
         };
+
         let icons = Self {
             large: load(SM_CXICON),
             small: load(SM_CXSMICON),
         };
-        if icons.large.is_null() || icons.small.is_null() {
-            return Err(last_error("Cannot load the application icon"));
-        }
-        Ok(icons)
+        assert!(!icons.large.is_null() && !icons.small.is_null());
+
+        icons
     }
 
     unsafe fn apply(&self, window: HWND) {
@@ -243,14 +238,14 @@ struct App {
 }
 
 impl App {
-    unsafe fn create(window: HWND, style: &'static dyn Style) -> Result<Box<Self>, String> {
+    unsafe fn create(window: HWND, style: &'static dyn Style) -> Box<Self> {
         let dpi = Dpi(GetDpiForWindow(window));
         let app = Box::new(Self {
             window,
             style,
             dpi: Cell::new(dpi),
-            fonts: RefCell::new(Fonts::create(dpi, style)?),
-            icons: RefCell::new(Icons::create(dpi)?),
+            fonts: RefCell::new(Fonts::create(dpi, style)),
+            icons: RefCell::new(Icons::create(dpi)),
             controls: RefCell::new(Vec::new()),
             calculator: Cell::new(Calculator::default()),
             updating: Cell::new(false),
@@ -265,14 +260,17 @@ impl App {
                 style.button_style((4001 + bit) as u16),
                 0,
                 (4001 + bit) as u16,
-            )?;
+            );
         }
+
         for column in 0..16 {
-            app.edit((1034 - column) as u16, false, true)?;
+            app.edit((1034 - column) as u16, false, true);
         }
+
         for (id, register, _) in FIELDS {
-            app.edit(id, register == Register::C, false)?;
+            app.edit(id, register == Register::C, false);
         }
+
         for (id, label) in [
             (1035, "<<"),
             (1036, ">>"),
@@ -281,8 +279,9 @@ impl App {
             (1063, "~"),
             (1075, "~"),
         ] {
-            app.control("BUTTON", label, WS_TABSTOP | style.button_style(id), 0, id)?;
+            app.control("BUTTON", label, WS_TABSTOP | style.button_style(id), 0, id);
         }
+
         for (id, _) in OPERATIONS {
             app.control(
                 "BUTTON",
@@ -290,47 +289,41 @@ impl App {
                 WS_TABSTOP | BS_OWNERDRAW as u32,
                 0,
                 id,
-            )?;
+            );
         }
-        let shift = app.edit(1080, false, false)?;
+
+        let shift = app.edit(1080, false, false);
         SetWindowTextW(shift, wide("1").as_ptr());
-        app.control("STATIC", "", 0, 0, 1090)?;
+        app.control("STATIC", "", 0, 0, 1090);
+
         {
             let mut controls = app.controls.borrow_mut();
             controls.sort_by_key(|control| (control.rect.1, control.rect.0));
+
             let mut previous = HWND_TOP;
             for control in controls.iter() {
-                if SetWindowPos(
-                    control.window,
-                    previous,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-                ) == 0
-                {
-                    return Err(last_error("Cannot set calculator tab order"));
-                }
+                assert!(
+                    SetWindowPos(
+                        control.window,
+                        previous,
+                        0,
+                        0,
+                        0,
+                        0,
+                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+                    ) != 0,
+                );
                 previous = control.window;
             }
         }
+
         app.icons.borrow().apply(window);
-        Ok(app)
+
+        app
     }
 
-    unsafe fn control(
-        &self,
-        class: &str,
-        text: &str,
-        style: u32,
-        extended: u32,
-        id: u16,
-    ) -> Result<HWND, String> {
-        let mut rect = self
-            .style
-            .rect(id)
-            .ok_or_else(|| format!("Missing layout for control {id}"))?;
+    unsafe fn control(&self, class: &str, text: &str, style: u32, extended: u32, id: u16) -> HWND {
+        let mut rect = self.style.rect(id).unwrap();
         if class == "EDIT" {
             let inset = self.style.edit_inset();
             rect = (
@@ -340,6 +333,7 @@ impl App {
                 rect.3 - 2 * inset,
             );
         }
+
         let pixels = self.dpi.get().rect(rect);
         let child = CreateWindowExW(
             extended,
@@ -355,26 +349,28 @@ impl App {
             GetModuleHandleW(null()),
             null(),
         );
-        if child.is_null() {
-            return Err(last_error(&format!("Cannot create control {id}")));
-        }
+        assert!(!child.is_null());
+
         let font = self.style.control_font(id, &self.fonts.borrow());
         SendMessageW(child, WM_SETFONT, font as usize, 0);
+
         self.controls.borrow_mut().push(Control {
             window: child,
             id,
             rect,
             is_edit: class == "EDIT",
         });
-        Ok(child)
+
+        child
     }
 
-    unsafe fn change_dpi(&self, dpi: Dpi, suggested: RECT) -> Result<(), String> {
-        let icons = Icons::create(dpi)?;
-        let old_fonts = self.fonts.replace(Fonts::create(dpi, self.style)?);
+    unsafe fn change_dpi(&self, dpi: Dpi, suggested: RECT) {
+        let icons = Icons::create(dpi);
+        let old_fonts = self.fonts.replace(Fonts::create(dpi, self.style));
         let old_icons = self.icons.replace(icons);
         self.icons.borrow().apply(self.window);
         drop(old_icons);
+
         self.dpi.set(dpi);
         for control in self.controls.borrow().iter() {
             let font = self.style.control_font(control.id, &self.fonts.borrow());
@@ -389,33 +385,34 @@ impl App {
                 );
             }
         }
+
         for control in self.controls.borrow().iter() {
             let rect = dpi.rect(control.rect);
-            if SetWindowPos(
-                control.window,
+            assert!(
+                SetWindowPos(
+                    control.window,
+                    null_mut(),
+                    rect.left,
+                    rect.top,
+                    rect.right - rect.left,
+                    rect.bottom - rect.top,
+                    SWP_NOZORDER | SWP_NOACTIVATE,
+                ) != 0,
+            );
+        }
+
+        assert!(
+            SetWindowPos(
+                self.window,
                 null_mut(),
-                rect.left,
-                rect.top,
-                rect.right - rect.left,
-                rect.bottom - rect.top,
+                suggested.left,
+                suggested.top,
+                suggested.right - suggested.left,
+                suggested.bottom - suggested.top,
                 SWP_NOZORDER | SWP_NOACTIVATE,
-            ) == 0
-            {
-                return Err(last_error("Cannot resize calculator control"));
-            }
-        }
-        if SetWindowPos(
-            self.window,
-            null_mut(),
-            suggested.left,
-            suggested.top,
-            suggested.right - suggested.left,
-            suggested.bottom - suggested.top,
-            SWP_NOZORDER | SWP_NOACTIVATE,
-        ) == 0
-        {
-            return Err(last_error("Cannot resize calculator window"));
-        }
+            ) != 0,
+        );
+
         drop(old_fonts);
         RedrawWindow(
             self.window,
@@ -423,10 +420,9 @@ impl App {
             null_mut(),
             RDW_INVALIDATE | RDW_ERASE | RDW_ALLCHILDREN,
         );
-        Ok(())
     }
 
-    unsafe fn edit(&self, id: u16, readonly: bool, centered: bool) -> Result<HWND, String> {
+    unsafe fn edit(&self, id: u16, readonly: bool, centered: bool) -> HWND {
         let alignment = if centered { ES_CENTER } else { ES_RIGHT };
         let nibble = (1019..=1034).contains(&id);
         let style = WS_TABSTOP
@@ -434,7 +430,8 @@ impl App {
             | ES_AUTOHSCROLL as u32
             | if nibble { ES_UPPERCASE as u32 } else { 0 }
             | if readonly { ES_READONLY as u32 } else { 0 };
-        let child = self.control("EDIT", "0", style, self.style.edit_ex_style(), id)?;
+
+        let child = self.control("EDIT", "0", style, self.style.edit_ex_style(), id);
         if self.style.edit_inset() != 0 {
             SendMessageW(
                 child,
@@ -443,11 +440,11 @@ impl App {
                 0,
             );
         }
+
         SendMessageW(child, EM_SETLIMITTEXT, if nibble { 1 } else { 80 }, 0);
-        if SetWindowSubclass(child, Some(edit_proc), 1, 0) == 0 {
-            return Err(last_error("Cannot initialize edit keyboard support"));
-        }
-        Ok(child)
+        assert!(SetWindowSubclass(child, Some(edit_proc), 1, 0) != 0);
+
+        child
     }
 
     unsafe fn field(&self, id: u16) -> HWND {
@@ -457,6 +454,7 @@ impl App {
     unsafe fn refresh(&self, skip: Option<u16>) {
         self.updating.set(true);
         let calc = self.calculator.get();
+
         for (id, register, base) in FIELDS {
             if skip != Some(id) {
                 SetWindowTextW(
@@ -465,6 +463,7 @@ impl App {
                 );
             }
         }
+
         let displayed = calc.value(calc.active);
         for nibble in 0..16 {
             let id = 1019 + nibble as u16;
@@ -480,6 +479,7 @@ impl App {
                 SetWindowTextW(child, wide(&text).as_ptr());
             }
         }
+
         for bit in 0..64 {
             let on = displayed & (1u64 << bit) != 0;
             let child = self.field(4001 + bit);
@@ -490,9 +490,11 @@ impl App {
             );
             InvalidateRect(child, null(), 0);
         }
+
         for (id, _) in OPERATIONS {
             InvalidateRect(self.field(id), null(), 0);
         }
+
         self.update_status();
         self.updating.set(false);
         InvalidateRect(self.window, null(), 0);
@@ -504,6 +506,7 @@ impl App {
             .get()
             .map(|(row, error)| format!("{row:?}: {error}"))
             .unwrap_or_else(|| self.style.help(self.calculator.get()));
+
         SetWindowTextW(self.field(1090), wide(&text).as_ptr());
     }
 
@@ -511,9 +514,11 @@ impl App {
         if self.updating.get() {
             return;
         }
+
         if matches!(u32::from(notification), EN_SETFOCUS | EN_KILLFOCUS) {
             InvalidateRect(self.window, null(), 0);
         }
+
         if let Some((_, register, base)) = FIELDS.iter().find(|field| field.0 == id) {
             if notification as u32 == EN_SETFOCUS {
                 let mut calc = self.calculator.get();
@@ -526,16 +531,20 @@ impl App {
                 let result = calc.input(*register, *base, &window_text(self.field(id)));
                 self.commit(calc, *register, result, Some(id));
             }
+
             return;
         }
+
         if (1019..=1034).contains(&id) {
             let mut calc = self.calculator.get();
             if notification as u32 == EN_CHANGE && calc.active != Register::C {
                 let result = calc.input_nibble(u32::from(id - 1019), &window_text(self.field(id)));
                 self.commit(calc, calc.active, result, Some(id));
             }
+
             return;
         }
+
         if id == 1080 {
             if notification as u32 == EN_CHANGE {
                 if self.shift_count().is_err() {
@@ -548,13 +557,17 @@ impl App {
                 {
                     self.error.set(None);
                 }
+
                 self.update_status();
             }
+
             return;
         }
+
         if notification as u32 != BN_CLICKED {
             return;
         }
+
         if let Some((_, operation)) = OPERATIONS.iter().find(|op| op.0 == id) {
             let mut calc = self.calculator.get();
             calc.operation = *operation;
@@ -562,6 +575,7 @@ impl App {
             self.refresh(None);
             return;
         }
+
         if (4001..=4064).contains(&id) {
             let mut calc = self.calculator.get();
             let bit = u32::from(id - 4001);
@@ -569,6 +583,7 @@ impl App {
             self.commit(calc, calc.active, result, None);
             return;
         }
+
         match id {
             1035 | 1036 | 1071 | 1072 | 1063 | 1075 => {
                 let register = if matches!(id, 1035 | 1036 | 1063) {
@@ -576,8 +591,10 @@ impl App {
                 } else {
                     Register::B
                 };
+
                 let mut calc = self.calculator.get();
                 calc.active = register;
+
                 let result = if matches!(id, 1063 | 1075) {
                     calc.invert(register)
                 } else {
@@ -585,11 +602,12 @@ impl App {
                         .and_then(|count| calc.shift(register, count, matches!(id, 1035 | 1071)))
                 };
                 self.commit(calc, register, result, None);
+
                 if result == Err(CalcError::ShiftRange) {
                     MessageBoxW(
                         self.window,
                         wide(&CalcError::ShiftRange.to_string()).as_ptr(),
-                        wide("Shift-Value Error").as_ptr(),
+                        wide("Shift Error").as_ptr(),
                         MB_OK | MB_ICONWARNING,
                     );
                     SetFocus(self.field(1080));
@@ -628,6 +646,7 @@ impl App {
                 }
             }
         }
+
         self.refresh(skip);
     }
 
@@ -636,9 +655,11 @@ impl App {
         let fonts = self.fonts.borrow();
         let mut paint: PAINTSTRUCT = zeroed();
         let dc = BeginPaint(self.window, &mut paint);
+
         let mut bounds = RECT::default();
         GetClientRect(self.window, &mut bounds);
         styles::fill(dc, &bounds, self.style.background());
+
         SetBkMode(dc, TRANSPARENT as i32);
         self.style.paint(
             dc,
@@ -647,6 +668,7 @@ impl App {
             self.calculator.get(),
             GetDlgCtrlID(GetFocus()) as u16,
         );
+
         EndPaint(self.window, &paint);
     }
 
@@ -688,6 +710,7 @@ unsafe fn window_text(window: HWND) -> String {
     let length = GetWindowTextLengthW(window).max(0) as usize;
     let mut buffer = vec![0; length + 1];
     let copied = GetWindowTextW(window, buffer.as_mut_ptr(), buffer.len() as i32);
+
     String::from_utf16_lossy(&buffer[..copied.max(0) as usize])
 }
 
@@ -703,14 +726,17 @@ unsafe extern "system" fn edit_proc(
         SendMessageW(window, EM_SETSEL, 0, -1);
         return 0;
     }
+
     if message == WM_CHAR && wparam == 1 {
         return 0;
     }
+
     if (1019..=1034).contains(&GetDlgCtrlID(window))
         && (message == WM_PASTE || (message == WM_CHAR && wparam >= 0x20 && wparam != 0x7F))
     {
         SendMessageW(window, EM_SETSEL, 0, -1);
     }
+
     DefSubclassProc(window, message, wparam, lparam)
 }
 
@@ -723,30 +749,18 @@ unsafe extern "system" fn window_proc(
     if message == WM_CREATE {
         let creation = &*(lparam as *const CREATESTRUCTW);
         let legacy = *(creation.lpCreateParams as *const bool);
-        return match App::create(window, styles::choose(legacy)) {
-            Ok(app) => {
-                let app = Box::into_raw(app);
-                SetWindowLongPtrW(window, GWLP_USERDATA, app as isize);
-                (*app).refresh(None);
-                0
-            }
-            Err(error) => {
-                show_startup_error(&error);
-                -1
-            }
-        };
+        let app = Box::into_raw(App::create(window, styles::choose(legacy)));
+        SetWindowLongPtrW(window, GWLP_USERDATA, app as isize);
+        (*app).refresh(None);
+        return 0;
     }
+
     let app = GetWindowLongPtrW(window, GWLP_USERDATA) as *const App;
     if !app.is_null() {
         let app = &*app;
         match message {
             WM_DPICHANGED => {
-                if let Err(error) =
-                    app.change_dpi(Dpi((wparam & 0xFFFF) as u32), *(lparam as *const RECT))
-                {
-                    show_startup_error(&error);
-                    PostMessageW(window, WM_CLOSE, 0, 0);
-                }
+                app.change_dpi(Dpi((wparam & 0xFFFF) as u32), *(lparam as *const RECT));
                 return 0;
             }
             WM_COMMAND => {
@@ -766,6 +780,7 @@ unsafe extern "system" fn window_proc(
                 let dc = wparam as HDC;
                 let id = GetDlgCtrlID(lparam as HWND) as u16;
                 let (background, foreground) = app.style.edit_colors(id, app.calculator.get());
+
                 SetBkColor(dc, background);
                 SetTextColor(
                     dc,
@@ -793,23 +808,25 @@ unsafe extern "system" fn window_proc(
             _ => {}
         }
     }
+
     DefWindowProcW(window, message, wparam, lparam)
 }
 
-pub fn show_startup_error(error: &str) {
+fn show_message(message: &str, title: &str, icon: MESSAGEBOX_STYLE) {
     unsafe {
         MessageBoxW(
             null_mut(),
-            wide(error).as_ptr(),
-            wide("Hex Calculator Error").as_ptr(),
-            MB_OK | MB_ICONERROR,
+            wide(message).as_ptr(),
+            wide(title).as_ptr(),
+            MB_OK | icon,
         );
     }
 }
 
-unsafe fn create_window(legacy: bool) -> Result<HWND, String> {
+unsafe fn create_window(legacy: bool) -> HWND {
     let style = styles::choose(legacy);
     let (width, height) = style.size();
+
     let instance = GetModuleHandleW(null());
     let class_name = wide(CLASS);
     let class = WNDCLASSW {
@@ -821,14 +838,14 @@ unsafe fn create_window(legacy: bool) -> Result<HWND, String> {
         lpszClassName: class_name.as_ptr(),
         ..zeroed()
     };
-    if RegisterClassW(&class) == 0 {
-        return Err(last_error("Cannot register calculator window"));
-    }
+    assert!(RegisterClassW(&class) != 0);
+
     let dpi = Dpi(GetDpiForSystem());
     let mut rect = dpi.rect((0, 0, width, height));
-    if AdjustWindowRectExForDpi(&mut rect, WINDOW_STYLE, 0, WINDOW_EXTENDED_STYLE, dpi.0) == 0 {
-        return Err(last_error("Cannot size calculator window"));
-    }
+    assert!(
+        AdjustWindowRectExForDpi(&mut rect, WINDOW_STYLE, 0, WINDOW_EXTENDED_STYLE, dpi.0) != 0,
+    );
+
     let window = CreateWindowExW(
         WINDOW_EXTENDED_STYLE,
         class_name.as_ptr(),
@@ -843,93 +860,75 @@ unsafe fn create_window(legacy: bool) -> Result<HWND, String> {
         instance,
         &legacy as *const bool as *const c_void,
     );
-    if window.is_null() {
-        return Err(last_error("Cannot create calculator window"));
-    }
+    assert!(!window.is_null());
+
     let dpi = Dpi(GetDpiForWindow(window));
     let mut rect = dpi.rect((0, 0, width, height));
-    if AdjustWindowRectExForDpi(&mut rect, WINDOW_STYLE, 0, WINDOW_EXTENDED_STYLE, dpi.0) == 0 {
-        let error = last_error("Cannot size calculator for its monitor");
-        DestroyWindow(window);
-        return Err(error);
-    }
+    assert!(
+        AdjustWindowRectExForDpi(&mut rect, WINDOW_STYLE, 0, WINDOW_EXTENDED_STYLE, dpi.0) != 0,
+    );
 
     let mut monitor = MONITORINFO {
         cbSize: size_of::<MONITORINFO>() as u32,
         ..zeroed()
     };
-    if GetMonitorInfoW(
-        MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST),
-        &mut monitor,
-    ) == 0
-    {
-        let error = last_error("Cannot read monitor work area");
-        DestroyWindow(window);
-        return Err(error);
-    }
+    assert!(
+        GetMonitorInfoW(
+            MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST),
+            &mut monitor,
+        ) != 0,
+    );
 
     let width = rect.right - rect.left;
     let height = rect.bottom - rect.top;
     let work = monitor.rcWork;
-    if SetWindowPos(
-        window,
-        null_mut(),
-        work.left + ((work.right - work.left - width) / 2).max(0),
-        work.top + ((work.bottom - work.top - height) / 2).max(0),
-        width,
-        height,
-        SWP_NOZORDER | SWP_NOACTIVATE,
-    ) == 0
-    {
-        let error = last_error("Cannot apply calculator size");
-        DestroyWindow(window);
-        return Err(error);
-    }
-    Ok(window)
+    assert!(
+        SetWindowPos(
+            window,
+            null_mut(),
+            work.left + ((work.right - work.left - width) / 2).max(0),
+            work.top + ((work.bottom - work.top - height) / 2).max(0),
+            width,
+            height,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        ) != 0,
+    );
+
+    window
 }
 
-pub fn run() -> Result<(), String> {
+pub fn run() {
+    std::panic::set_hook(Box::new(|_| fatal_error()));
+
     unsafe {
-        if SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) == 0 {
-            return Err(last_error("Cannot enable per-monitor DPI awareness"));
-        }
+        assert!(SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2) != 0);
     }
-    let mut legacy = false;
-    for argument in std::env::args_os().skip(1) {
-        if argument == "--legacy" {
-            legacy = true;
-        } else if argument == "--help" || argument == "-h" {
-            unsafe {
-                MessageBoxW(
-                    null_mut(),
-                    wide(
-                        "Usage: hex-calculator.exe [--legacy]\n\n\
-                     Launch without arguments for the modern interface.\n\
-                     Use --legacy for the classic compact interface.\n\n\
-                     Both interfaces support the same calculator features.",
-                    )
-                    .as_ptr(),
-                    wide("Hex Calculator").as_ptr(),
-                    MB_OK | MB_ICONINFORMATION,
-                );
-            }
-            return Ok(());
-        } else {
-            return Err(format!(
-                "Unknown option: {}\nUsage: hex-calculator.exe [--legacy]",
-                argument.to_string_lossy()
-            ));
+
+    let arguments: Vec<_> = std::env::args_os().skip(1).collect();
+    let usage = "Usage: hex-calculator.exe [--legacy]";
+    let legacy = match arguments.as_slice() {
+        [] => false,
+        [argument] if argument == "--legacy" => true,
+        [argument] if argument == "--help" || argument == "-h" => {
+            show_message(usage, "Hex Calculator", MB_ICONINFORMATION);
+            return;
         }
-    }
+        _ => {
+            show_message(usage, "Error", MB_ICONERROR);
+            std::process::exit(1);
+        }
+    };
+
     unsafe {
-        let window = create_window(legacy)?;
+        let window = create_window(legacy);
         ShowWindow(window, SW_SHOWNORMAL);
         UpdateWindow(window);
+
         let mut message: MSG = zeroed();
         loop {
             match GetMessageW(&mut message, null_mut(), 0, 0) {
-                -1 => return Err(last_error("Windows message loop failed")),
-                0 => return Ok(()),
+                -1 => fatal_error(),
+                0 => return,
                 _ => {
                     if IsDialogMessageW(window, &message) == 0 {
                         TranslateMessage(&message);

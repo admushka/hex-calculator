@@ -5,5 +5,5 @@ fn main() {
         .set("ProductName", "Hex Calculator")
         .set("FileDescription", "Hex Calculator")
         .compile()
-        .expect("Cannot embed the application icon");
+        .expect("Cannot embed icon");
 }
