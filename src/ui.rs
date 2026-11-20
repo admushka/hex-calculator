@@ -240,14 +240,12 @@ struct App {
     calculator: Cell<Calculator>,
     updating: Cell<bool>,
     error: Cell<Option<(Register, CalcError)>>,
-    tooltip: HWND,
-    tooltip_text: Vec<Vec<u16>>,
 }
 
 impl App {
     unsafe fn create(window: HWND, style: &'static dyn Style) -> Result<Box<Self>, String> {
         let dpi = Dpi(GetDpiForWindow(window));
-        let mut app = Box::new(Self {
+        let app = Box::new(Self {
             window,
             style,
             dpi: Cell::new(dpi),
@@ -257,102 +255,45 @@ impl App {
             calculator: Cell::new(Calculator::default()),
             updating: Cell::new(false),
             error: Cell::new(None),
-            tooltip: null_mut(),
-            tooltip_text: Vec::new(),
         });
-        let common = INITCOMMONCONTROLSEX {
-            dwSize: size_of::<INITCOMMONCONTROLSEX>() as u32,
-            dwICC: ICC_WIN95_CLASSES,
-        };
-        if InitCommonControlsEx(&common) == 0 {
-            return Err(last_error("Cannot initialize Windows controls"));
-        }
-        app.tooltip = CreateWindowExW(
-            WS_EX_TOPMOST,
-            wide("tooltips_class32").as_ptr(),
-            null(),
-            WS_POPUP | TTS_ALWAYSTIP | TTS_NOPREFIX,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            CW_USEDEFAULT,
-            window,
-            null_mut(),
-            GetModuleHandleW(null()),
-            null(),
-        );
-        if app.tooltip.is_null() {
-            return Err(last_error("Cannot create tooltips"));
-        }
-        SendMessageW(app.tooltip, TTM_SETMAXTIPWIDTH, 0, dpi.scale(360) as isize);
 
         for column in 0..64 {
             let bit = 63 - column;
-            let child = app.control(
+            app.control(
                 "BUTTON",
                 &format!("Bit {bit}"),
                 style.button_style((4001 + bit) as u16),
                 0,
                 (4001 + bit) as u16,
             )?;
-            app.add_tooltip(
-                child,
-                &format!("Bit {bit}: click to toggle in the selected input (A or B)."),
-            )?;
         }
         for column in 0..16 {
-            let child = app.edit((1034 - column) as u16, false, true)?;
-            app.add_tooltip(child, "Hexadecimal nibble of the selected row, most significant first. Type 0-F to edit A or B directly. C is read-only.")?;
+            app.edit((1034 - column) as u16, false, true)?;
         }
         for (id, register, _) in FIELDS {
-            let child = app.edit(id, register == Register::C, false)?;
-            let help = if register == Register::C {
-                "C is the result of the selected operation. Select this row to display C in the LEDs and nibble strip. Ctrl+C copies the result."
-            } else {
-                "Enter an unsigned 64-bit number in this base. Other bases and C update immediately. Select A or B to edit its LEDs or hexadecimal nibbles. Ctrl+A selects all; Ctrl+V pastes."
-            };
-            app.add_tooltip(child, help)?;
+            app.edit(id, register == Register::C, false)?;
         }
-        for (id, label, help) in [
-            (
-                1035,
-                "<<",
-                "A = A << Shift-Value. Overflow leaves A unchanged.",
-            ),
-            (1036, ">>", "A = A >> Shift-Value (logical right shift)."),
-            (
-                1071,
-                "<<",
-                "B = B << Shift-Value. Overflow leaves B unchanged.",
-            ),
-            (1072, ">>", "B = B >> Shift-Value (logical right shift)."),
-            (1063, "~", "A = ~A. Invert all 64 bits."),
-            (1075, "~", "B = ~B. Invert all 64 bits."),
+        for (id, label) in [
+            (1035, "<<"),
+            (1036, ">>"),
+            (1071, "<<"),
+            (1072, ">>"),
+            (1063, "~"),
+            (1075, "~"),
         ] {
-            let child = app.control("BUTTON", label, WS_TABSTOP | style.button_style(id), 0, id)?;
-            app.add_tooltip(child, help)?;
+            app.control("BUTTON", label, WS_TABSTOP | style.button_style(id), 0, id)?;
         }
         for (id, _) in OPERATIONS {
-            let child = app.control(
+            app.control(
                 "BUTTON",
                 style.operation_label(id),
                 WS_TABSTOP | BS_OWNERDRAW as u32,
                 0,
                 id,
             )?;
-            app.add_tooltip(
-                child,
-                match id {
-                    1059 => "C = A & B. Bitwise AND.",
-                    1060 => "C = A | B. Bitwise OR.",
-                    1061 => "C = A ^ B. Bitwise XOR.",
-                    _ => "C = 0. No operation.",
-                },
-            )?;
         }
         let shift = app.edit(1080, false, false)?;
         SetWindowTextW(shift, wide("1").as_ptr());
-        app.add_tooltip(shift, "Number of bits to shift (1 through 63).")?;
         app.control("STATIC", "", 0, 0, 1090)?;
         {
             let mut controls = app.controls.borrow_mut();
@@ -463,7 +404,6 @@ impl App {
                 return Err(last_error("Cannot resize calculator control"));
             }
         }
-        SendMessageW(self.tooltip, TTM_SETMAXTIPWIDTH, 0, dpi.scale(360) as isize);
         if SetWindowPos(
             self.window,
             null_mut(),
@@ -508,24 +448,6 @@ impl App {
             return Err(last_error("Cannot initialize edit keyboard support"));
         }
         Ok(child)
-    }
-
-    unsafe fn add_tooltip(&mut self, child: HWND, text: &str) -> Result<(), String> {
-        self.tooltip_text.push(wide(text));
-        let mut tool: TTTOOLINFOW = zeroed();
-        // The unthemed common-controls DLL uses TOOLINFO v2, without lpReserved.
-        tool.cbSize = std::mem::offset_of!(TTTOOLINFOW, lpReserved) as u32;
-        tool.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
-        tool.hwnd = self.window;
-        tool.uId = child as usize;
-        tool.lpszText = self.tooltip_text.last_mut().unwrap().as_mut_ptr();
-        if SendMessageW(self.tooltip, TTM_ADDTOOLW, 0, &tool as *const _ as isize) == 0 {
-            return Err(format!(
-                "Cannot attach tooltip to control {}",
-                GetDlgCtrlID(child)
-            ));
-        }
-        Ok(())
     }
 
     unsafe fn field(&self, id: u16) -> HWND {
