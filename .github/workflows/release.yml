@@ -1,0 +1,36 @@
+name: Build and release
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Install stable Rust
+        run: rustup toolchain install stable --profile minimal --target x86_64-pc-windows-msvc
+
+      - name: Build Windows binary
+        run: cargo +stable build --release --locked --target x86_64-pc-windows-msvc
+
+      - name: Create release and upload binary
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: build-${{ github.run_number }}-${{ github.run_attempt }}
+          RELEASE_SHA: ${{ github.sha }}
+        run: |
+          gh release create "$env:RELEASE_TAG" `
+            "target/x86_64-pc-windows-msvc/release/hex-calculator.exe" `
+            --target "$env:RELEASE_SHA" `
+            --title "$env:RELEASE_TAG" `
+            --generate-notes
