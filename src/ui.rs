@@ -24,7 +24,7 @@ use windows_sys::Win32::{
 
 const RED: COLORREF = rgb(220, 0, 0);
 const CLASS: &str = "HexCalculator";
-const WINDOW_STYLE: u32 = WS_POPUP | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
+const WINDOW_STYLE: u32 = WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX | WS_CLIPCHILDREN;
 const WINDOW_EXTENDED_STYLE: u32 = WS_EX_CONTROLPARENT | WS_EX_APPWINDOW | WS_EX_DLGMODALFRAME;
 
 const FIELDS: [(u16, Register, Base); 9] = [
@@ -853,14 +853,32 @@ unsafe fn create_window(legacy: bool) -> Result<HWND, String> {
         DestroyWindow(window);
         return Err(error);
     }
+
+    let mut monitor = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..zeroed()
+    };
+    if GetMonitorInfoW(
+        MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST),
+        &mut monitor,
+    ) == 0
+    {
+        let error = last_error("Cannot read monitor work area");
+        DestroyWindow(window);
+        return Err(error);
+    }
+
+    let width = rect.right - rect.left;
+    let height = rect.bottom - rect.top;
+    let work = monitor.rcWork;
     if SetWindowPos(
         window,
         null_mut(),
-        0,
-        0,
-        rect.right - rect.left,
-        rect.bottom - rect.top,
-        SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+        work.left + ((work.right - work.left - width) / 2).max(0),
+        work.top + ((work.bottom - work.top - height) / 2).max(0),
+        width,
+        height,
+        SWP_NOZORDER | SWP_NOACTIVATE,
     ) == 0
     {
         let error = last_error("Cannot apply calculator size");
