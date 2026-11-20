@@ -1,9 +1,7 @@
 name: Build and release
 
 on:
-  push:
-    tags:
-      - "v*"
+  workflow_dispatch:
 
 permissions:
   contents: write
@@ -28,10 +26,11 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ github.ref_name }}
+          RELEASE_TAG: build-${{ github.run_number }}-${{ github.run_attempt }}
+          RELEASE_SHA: ${{ github.sha }}
         run: |
           gh release create "$env:RELEASE_TAG" `
             "target/x86_64-pc-windows-msvc/release/hex-calculator.exe" `
-            --verify-tag `
+            --target "$env:RELEASE_SHA" `
             --title "$env:RELEASE_TAG" `
             --generate-notes
