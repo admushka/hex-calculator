@@ -2,6 +2,8 @@ use super::*;
 
 const UI_FONT: &str = "Segoe UI";
 const NUMBER_FONT: &str = "Consolas";
+const BIT_WIDTH: i32 = 14;
+const NIBBLE_STRIDE: i32 = 58;
 const BACKGROUND: COLORREF = rgb(248, 249, 251);
 const SURFACE: COLORREF = rgb(255, 255, 255);
 const TEXT: COLORREF = rgb(38, 51, 65);
@@ -33,22 +35,27 @@ impl ModernStyle {
 
 impl Style for ModernStyle {
     fn size(&self) -> (i32, i32) {
-        (880, 320)
+        (960, 320)
     }
 
     fn rect(&self, id: u16) -> Option<Bounds> {
         if (4001..=4064).contains(&id) {
             let column = i32::from(4064 - id);
-            return Some((16 + column / 4 * 53 + column % 4 * 12, 10, 12, 28));
+            return Some((
+                16 + column / 4 * NIBBLE_STRIDE + column % 4 * BIT_WIDTH,
+                10,
+                BIT_WIDTH,
+                32,
+            ));
         }
         if (1019..=1034).contains(&id) {
-            return Some((16 + i32::from(1034 - id) * 53, 44, 48, 26));
+            return Some((17 + i32::from(1034 - id) * NIBBLE_STRIDE, 44, 54, 26));
         }
         if let Some((register, base)) = field(id) {
             let (x, width) = match base {
-                Base::Decimal => (156, 144),
-                Base::Binary => (312, 408),
-                Base::Hex => (732, 120),
+                Base::Decimal => (156, 156),
+                Base::Binary => (324, 464),
+                Base::Hex => (800, 132),
             };
             return Some((x, Self::row_y(register), width, 28));
         }
@@ -61,19 +68,19 @@ impl Style for ModernStyle {
             1075 => (116, 170, 24, 28),
             1059..=1062 => (16 + i32::from(id - 1059) * 64, 254, 64, 28),
             1080 => (368, 254, 44, 28),
-            1090 => (16, 294, 848, 16),
+            1090 => (16, 294, 928, 18),
             _ => return None,
         })
     }
 
     unsafe fn fonts(&self, dpi: Dpi) -> Fonts {
         Fonts {
-            edit: font(NUMBER_FONT, dpi.scale(-12), 400),
-            label: font(UI_FONT, dpi.scale(-14), 600),
-            heading: font(UI_FONT, dpi.scale(-11), 600),
-            equation: font(UI_FONT, dpi.scale(-12), 400),
-            button: font(UI_FONT, dpi.scale(-12), 400),
-            bit: font(UI_FONT, dpi.scale(-9), 400),
+            edit: font(NUMBER_FONT, dpi.scale(-13), 400),
+            label: font(UI_FONT, dpi.scale(-16), 600),
+            heading: font(UI_FONT, dpi.scale(-12), 600),
+            equation: font(UI_FONT, dpi.scale(-13), 400),
+            button: font(UI_FONT, dpi.scale(-13), 400),
+            bit: font(UI_FONT, dpi.scale(-11), 400),
         }
     }
 
@@ -139,14 +146,14 @@ impl Style for ModernStyle {
         );
         rounded(
             dc,
-            dpi.rect((16, 108, 848, 132)),
+            dpi.rect((16, 108, 928, 132)),
             SURFACE,
             BORDER,
             dpi.scale(6),
         );
         fill(
             dc,
-            &dpi.rect((17, Self::row_y(calc.active) - 2, 846, 32)),
+            &dpi.rect((17, Self::row_y(calc.active) - 2, 926, 32)),
             SELECTED,
         );
         fill(
@@ -156,7 +163,7 @@ impl Style for ModernStyle {
         );
         SelectObject(dc, fonts.heading);
         SetTextColor(dc, MUTED);
-        for (x, label) in [(156, "DECIMAL"), (312, "BINARY"), (732, "HEX")] {
+        for (x, label) in [(156, "DECIMAL"), (324, "BINARY"), (800, "HEX")] {
             text(dc, dpi.scale(x + 5), dpi.scale(114), label);
         }
         SelectObject(dc, fonts.label);
@@ -190,12 +197,18 @@ impl Style for ModernStyle {
             let bit = id - 4001;
             let on = calc.value(calc.active) & (1u64 << bit) != 0;
             SelectObject(dc, fonts.bit);
-            SetTextColor(dc, MUTED);
+            SetTextColor(dc, TEXT);
             let mut label = item.rcItem;
-            label.bottom = dpi.scale(13);
+            label.bottom = dpi.scale(16);
             centered(dc, &bit.to_string(), label);
             let brush = SelectObject(dc, GetStockObject(DC_BRUSH));
             let pen = SelectObject(dc, GetStockObject(DC_PEN));
+            if item.itemState & ODS_FOCUS != 0 {
+                let focus_brush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+                SetDCPenColor(dc, GOLD);
+                Ellipse(dc, 0, dpi.scale(17), dpi.scale(BIT_WIDTH), dpi.scale(31));
+                SelectObject(dc, focus_brush);
+            }
             SetDCBrushColor(dc, if on { GOLD } else { rgb(235, 239, 244) });
             SetDCPenColor(
                 dc,
@@ -207,13 +220,14 @@ impl Style for ModernStyle {
             );
             Ellipse(
                 dc,
-                dpi.scale(2),
-                dpi.scale(16),
-                dpi.scale(10),
-                dpi.scale(24),
+                dpi.scale(1),
+                dpi.scale(18),
+                dpi.scale(13),
+                dpi.scale(30),
             );
             SelectObject(dc, pen);
             SelectObject(dc, brush);
+            return;
         } else {
             let selected = OPERATIONS
                 .iter()
