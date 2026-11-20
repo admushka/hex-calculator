@@ -840,6 +840,21 @@ unsafe fn create_window(legacy: bool) -> HWND {
     };
     assert!(RegisterClassW(&class) != 0);
 
+    let mut cursor = POINT::default();
+    assert!(GetCursorPos(&mut cursor) != 0);
+
+    let mut monitor = MONITORINFO {
+        cbSize: size_of::<MONITORINFO>() as u32,
+        ..zeroed()
+    };
+    assert!(
+        GetMonitorInfoW(
+            MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST),
+            &mut monitor,
+        ) != 0,
+    );
+    let work = monitor.rcWork;
+
     let dpi = Dpi(GetDpiForSystem());
     let mut rect = dpi.rect((0, 0, width, height));
     assert!(
@@ -851,8 +866,8 @@ unsafe fn create_window(legacy: bool) -> HWND {
         class_name.as_ptr(),
         wide("Hex Calculator").as_ptr(),
         WINDOW_STYLE,
-        CW_USEDEFAULT,
-        CW_USEDEFAULT,
+        work.left,
+        work.top,
         rect.right - rect.left,
         rect.bottom - rect.top,
         null_mut(),
@@ -868,20 +883,8 @@ unsafe fn create_window(legacy: bool) -> HWND {
         AdjustWindowRectExForDpi(&mut rect, WINDOW_STYLE, 0, WINDOW_EXTENDED_STYLE, dpi.0) != 0,
     );
 
-    let mut monitor = MONITORINFO {
-        cbSize: size_of::<MONITORINFO>() as u32,
-        ..zeroed()
-    };
-    assert!(
-        GetMonitorInfoW(
-            MonitorFromWindow(window, MONITOR_DEFAULTTONEAREST),
-            &mut monitor,
-        ) != 0,
-    );
-
     let width = rect.right - rect.left;
     let height = rect.bottom - rect.top;
-    let work = monitor.rcWork;
     assert!(
         SetWindowPos(
             window,
