@@ -187,6 +187,7 @@ struct Control {
     window: HWND,
     id: u16,
     rect: (i32, i32, i32, i32),
+    is_edit: bool,
 }
 
 struct Icons {
@@ -422,6 +423,7 @@ impl App {
             window: child,
             id,
             rect,
+            is_edit: class == "EDIT",
         });
         Ok(child)
     }
@@ -436,6 +438,15 @@ impl App {
         for control in self.controls.borrow().iter() {
             let font = self.style.control_font(control.id, &self.fonts.borrow());
             SendMessageW(control.window, WM_SETFONT, font as usize, 0);
+            if control.is_edit && self.style.edit_inset() != 0 {
+                // WM_SETFONT restores native margins; the modern frame supplies its own padding.
+                SendMessageW(
+                    control.window,
+                    EM_SETMARGINS,
+                    (EC_LEFTMARGIN | EC_RIGHTMARGIN) as usize,
+                    0,
+                );
+            }
         }
         for control in self.controls.borrow().iter() {
             let rect = dpi.rect(control.rect);
